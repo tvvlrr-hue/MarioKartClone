@@ -1,0 +1,553 @@
+import { CCClass, TRACKS, getTrack } from '../data/tracks';
+import { getCharacter, getKart } from '../data/roster';
+import { LeaderboardStore, formatTime } from '../storage/LeaderboardStore';
+import { ControlBindings, SettingsStore, formatKeyCode } from '../storage/SettingsStore';
+import { LobbyState } from '../net/MultiplayerManager';
+import { RaceResultSummary } from '../game/RaceEngine';
+import { renderTrackPreviewCanvas } from './TrackPreview';
+
+export function buildMainMenuEl(opts: {
+  playerName: string;
+  charName: string;
+  skinName: string;
+  kartName: string;
+  onMode: (mode: 'GP' | 'VS' | 'TT' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'menu-screen';
+  el.innerHTML = `
+    <div class="menu-brand-float">
+      <div class="logo-title">SHELLSHOCK<br/>GP</div>
+      <div class="logo-sub">3D Arcade Kart Racing</div>
+    </div>
+
+    <div class="menu-loadout-pill">
+      <div>
+        <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--accent-cyan)">Ready on Grid · ${opts.playerName}</div>
+        <strong>${opts.charName} (${opts.skinName})</strong>
+        <span style="color:var(--text-muted)"> · ${opts.kartName}</span>
+      </div>
+    </div>
+
+    <div class="menu-panel">
+      <button class="btn btn-primary menu-item" data-nav="GP"><span>🏆 Grand Prix</span><span>4 Races →</span></button>
+      <button class="btn btn-cyan menu-item" data-nav="VS"><span>🏁 VS Race</span><span>Pick Map →</span></button>
+      <button class="btn menu-item" data-nav="TT"><span>⏱ Time Trial</span><span>Ghost Run →</span></button>
+      <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online Multiplayer</span><span>Room Code →</span></button>
+      <div class="menu-row">
+        <button class="btn" data-nav="GARAGE">🎨 Garage</button>
+        <button class="btn" data-nav="LEADERBOARD">🏆 Leaderboards</button>
+      </div>
+      <button class="btn btn-ghost" data-nav="SETTINGS">⚙ Settings & Controls</button>
+      <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-top:4px">
+        WASD / Arrows drive · SPACE drift · E item · C look back
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      opts.onMode((btn as HTMLElement).dataset.nav as Parameters<typeof opts.onMode>[0]);
+    });
+  });
+
+  return el;
+}
+
+export function buildTrackSelectEl(opts: {
+  mode: 'GP' | 'VS' | 'TT';
+  selectedTrackId: string;
+  selectedCC: CCClass;
+  leaderboards: LeaderboardStore;
+  onSelectTrack: (trackId: string) => void;
+  onSelectCC: (cc: CCClass) => void;
+  onStart: () => void;
+  onBack: () => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+
+  const modeLabel = opts.mode === 'GP' ? 'Grand Prix (4-Track Cup)' : opts.mode === 'TT' ? 'Time Trial (Ghost Mode)' : 'VS Race';
+  const ccs: CCClass[] = [50, 100, 150, 200];
+
+  el.innerHTML = `
+    <div class="screen-header">
+      <div>
+        <div class="screen-title">${modeLabel}</div>
+        <div style="font-size:12px;color:var(--text-muted)">Select speed class & circuit</div>
+      </div>
+      <div class="cc-bar">
+        ${ccs.map((cc) => `<button class="btn btn-sm ${opts.selectedCC === cc ? 'btn-gold' : ''}" data-cc="${cc}">${cc}cc</button>`).join('')}
+        <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
+      </div>
+    </div>
+
+    <div class="track-grid" data-ref="grid"></div>
+
+    <div style="margin-top:auto;padding-top:18px;display:flex;justify-content:flex-end;gap:12px">
+      <button class="btn btn-primary" style="font-size:19px;padding:14px 36px" data-act="start">
+        ${opts.mode === 'GP' ? 'Start Grand Prix!' : 'Race Now!'}
+      </button>
+    </div>
+  `;
+
+  const grid = el.querySelector('[data-ref="grid"]')!;
+  for (const t of TRACKS) {
+    const best = opts.leaderboards.getBestPlayerTime(t.id, opts.selectedCC);
+    const card = document.createElement('div');
+    card.className = `card track-card ${t.id === opts.selectedTrackId ? 'selected' : ''}`;
+    const diffClass = `badge-${t.difficulty.toLowerCase()}`;
+    card.innerHTML = `
+      <div class="track-canvas-wrap"></div>
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <div style="font-family:var(--font-display);font-size:18px">${t.name}</div>
+        <span class="badge ${diffClass}">${t.difficulty}</span>
+      </div>
+      <div style="font-size:12px;color:var(--text-muted)">${t.subtitle}</div>
+      <div style="font-size:12px;color:var(--accent-gold);font-weight:700">
+        Best (${opts.selectedCC}cc): ${best ? formatTime(best.timeMs) : '—'}
+      </div>
+    `;
+    card.querySelector('.track-canvas-wrap')!.appendChild(renderTrackPreviewCanvas(t, 280, 140));
+    card.addEventListener('click', () => opts.onSelectTrack(t.id));
+    grid.appendChild(card);
+  }
+
+  el.querySelectorAll('[data-cc]').forEach((b) =>
+    b.addEventListener('click', () => opts.onSelectCC(Number((b as HTMLElement).dataset.cc) as CCClass))
+  );
+  el.querySelector('[data-act="start"]')!.addEventListener('click', opts.onStart);
+  el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
+
+  return el;
+}
+
+export function buildLeaderboardEl(opts: {
+  selectedTrackId: string;
+  selectedCC: CCClass;
+  leaderboards: LeaderboardStore;
+  onSelectTrack: (trackId: string) => void;
+  onSelectCC: (cc: CCClass) => void;
+  onRaceTrack: (trackId: string) => void;
+  onClearRecords: () => void;
+  onBack: () => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+  const entries = opts.leaderboards.getEntries(opts.selectedTrackId, opts.selectedCC);
+  const track = getTrack(opts.selectedTrackId);
+  const ccs: CCClass[] = [50, 100, 150, 200];
+
+  el.innerHTML = `
+    <div class="screen-header">
+      <div>
+        <div class="screen-title">LEADERBOARDS</div>
+        <div style="font-size:12px;color:var(--text-muted)">Top records on each map — beat the Staff Ghosts!</div>
+      </div>
+      <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
+    </div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;justify-content:space-between">
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${TRACKS.map((t) => `<button class="btn btn-sm ${t.id === opts.selectedTrackId ? 'btn-cyan' : ''}" data-track="${t.id}">${t.name}</button>`).join('')}
+      </div>
+      <div style="display:flex;gap:6px">
+        ${ccs.map((cc) => `<button class="btn btn-sm ${cc === opts.selectedCC ? 'btn-gold' : ''}" data-cc="${cc}">${cc}cc</button>`).join('')}
+      </div>
+    </div>
+
+    <div class="card" style="overflow-x:auto">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
+        <div>
+          <strong style="font-family:var(--font-display);font-size:20px">${track.name}</strong>
+          <span class="badge" style="margin-left:8px">${opts.selectedCC}cc</span>
+        </div>
+        <button class="btn btn-sm btn-primary" data-act="race">Race This Track →</button>
+      </div>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Rank</th>
+            <th>Driver</th>
+            <th>Combo</th>
+            <th>Total Time</th>
+            <th>Best Lap</th>
+            <th>Badge / Mode</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${entries
+            .map((e, i) => {
+              const ch = getCharacter(e.characterId);
+              const kt = getKart(e.kartId);
+              const rankStr = i === 0 ? '🥇 1' : i === 1 ? '🥈 2' : i === 2 ? '🥉 3' : `#${i + 1}`;
+              return `
+                <tr class="${e.isPlayer ? 'is-player' : ''}">
+                  <td><strong>${rankStr}</strong></td>
+                  <td>${e.playerName}</td>
+                  <td style="color:var(--text-muted)">${ch.name} / ${kt.name}</td>
+                  <td style="font-family:monospace;font-size:15px;color:var(--accent-gold)">${formatTime(e.timeMs)}</td>
+                  <td style="font-family:monospace">${formatTime(e.bestLapMs)}</td>
+                  <td><span class="badge">${e.badge ?? e.mode}</span></td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+      <div style="margin-top:14px;display:flex;justify-content:flex-end">
+        <button class="btn btn-sm btn-ghost" data-act="clear">Reset My Local Records</button>
+      </div>
+    </div>
+  `;
+
+  el.querySelectorAll('[data-track]').forEach((b) =>
+    b.addEventListener('click', () => opts.onSelectTrack((b as HTMLElement).dataset.track!))
+  );
+  el.querySelectorAll('[data-cc]').forEach((b) =>
+    b.addEventListener('click', () => opts.onSelectCC(Number((b as HTMLElement).dataset.cc) as CCClass))
+  );
+  el.querySelector('[data-act="race"]')!.addEventListener('click', () => opts.onRaceTrack(opts.selectedTrackId));
+  el.querySelector('[data-act="clear"]')!.addEventListener('click', opts.onClearRecords);
+  el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
+
+  return el;
+}
+
+export function buildSettingsEl(opts: {
+  settings: SettingsStore;
+  onApply: () => void;
+  onBack: () => void;
+}): HTMLDivElement {
+  const s = opts.settings.get();
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+
+  const keyLabels: Array<{ key: keyof ControlBindings; label: string }> = [
+    { key: 'accelerate', label: 'Accelerate' },
+    { key: 'brake', label: 'Brake / Reverse' },
+    { key: 'left', label: 'Steer Left' },
+    { key: 'right', label: 'Steer Right' },
+    { key: 'drift', label: 'Hop / Drift / Trick' },
+    { key: 'item', label: 'Use Item' },
+    { key: 'lookBack', label: 'Look Back' },
+    { key: 'pause', label: 'Pause' },
+  ];
+
+  el.innerHTML = `
+    <div class="screen-header">
+      <div>
+        <div class="screen-title">SETTINGS & CONTROLS</div>
+        <div style="font-size:12px;color:var(--text-muted)">Audio, visuals, player profile & keybindings</div>
+      </div>
+      <button class="btn btn-sm btn-primary" data-act="back">Done</button>
+    </div>
+
+    <div class="settings-grid">
+      <div class="card">
+        <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-cyan);margin-bottom:12px">PROFILE & AUDIO</div>
+        <div class="field-row">
+          <label>Driver Name</label>
+          <input type="text" maxlength="16" data-field="playerName" value="${s.playerName}" />
+        </div>
+        <div class="field-row">
+          <label>Master Volume (${Math.round(s.masterVolume * 100)}%)</label>
+          <input type="range" min="0" max="1" step="0.05" data-field="masterVolume" value="${s.masterVolume}" />
+        </div>
+        <div class="field-row">
+          <label>Music Volume (${Math.round(s.musicVolume * 100)}%)</label>
+          <input type="range" min="0" max="1" step="0.05" data-field="musicVolume" value="${s.musicVolume}" />
+        </div>
+        <div class="field-row">
+          <label>SFX Volume (${Math.round(s.sfxVolume * 100)}%)</label>
+          <input type="range" min="0" max="1" step="0.05" data-field="sfxVolume" value="${s.sfxVolume}" />
+        </div>
+        <div class="field-row">
+          <label>Mute All Audio</label>
+          <input type="checkbox" data-field="muted" ${s.muted ? 'checked' : ''} />
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-gold);margin-bottom:12px">GRAPHICS & HUD</div>
+        <div class="field-row">
+          <label>Graphics Quality</label>
+          <select data-field="graphicsQuality">
+            <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>Low (Fastest)</option>
+            <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>Medium</option>
+            <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>High (Best)</option>
+          </select>
+        </div>
+        <div class="field-row"><label>Shadows</label><input type="checkbox" data-field="shadows" ${s.shadows ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Particles & Sparks</label><input type="checkbox" data-field="particles" ${s.particles ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Dynamic FOV Camera</label><input type="checkbox" data-field="dynamicCamera" ${s.dynamicCamera ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Show Minimap</label><input type="checkbox" data-field="showMinimap" ${s.showMinimap ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Show Speedometer</label><input type="checkbox" data-field="showSpeedometer" ${s.showSpeedometer ? 'checked' : ''} /></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-pink)">CONTROLS</div>
+          <button class="btn btn-sm btn-ghost" data-act="reset-keys">Reset</button>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted);margin-bottom:8px">Click a key to rebind. Arrow keys & Gamepad also work automatically!</div>
+        ${keyLabels
+          .map(
+            (k) => `
+            <div class="field-row" style="margin-bottom:8px">
+              <span>${k.label}</span>
+              <button class="btn btn-sm" data-bind="${k.key}">${formatKeyCode(s.controls[k.key])}</button>
+            </div>`
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  el.querySelector('[data-field="playerName"]')?.addEventListener('input', (e) => {
+    opts.settings.update({ playerName: (e.target as HTMLInputElement).value.trim() || 'Racer' });
+  });
+
+  (['masterVolume', 'musicVolume', 'sfxVolume'] as const).forEach((field) => {
+    el.querySelector(`[data-field="${field}"]`)?.addEventListener('input', (e) => {
+      opts.settings.update({ [field]: Number((e.target as HTMLInputElement).value) });
+      opts.onApply();
+    });
+  });
+
+  (['muted', 'shadows', 'particles', 'dynamicCamera', 'showMinimap', 'showSpeedometer'] as const).forEach((field) => {
+    el.querySelector(`[data-field="${field}"]`)?.addEventListener('change', (e) => {
+      opts.settings.update({ [field]: (e.target as HTMLInputElement).checked });
+      opts.onApply();
+    });
+  });
+
+  el.querySelector('[data-field="graphicsQuality"]')?.addEventListener('change', (e) => {
+    opts.settings.update({ graphicsQuality: (e.target as HTMLSelectElement).value as 'low' | 'medium' | 'high' });
+  });
+
+  el.querySelectorAll('[data-bind]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = (btn as HTMLElement).dataset.bind as keyof ControlBindings;
+      btn.textContent = 'Press key...';
+      const handler = (ke: KeyboardEvent) => {
+        ke.preventDefault();
+        window.removeEventListener('keydown', handler, true);
+        opts.settings.updateControls({ [action]: ke.code });
+        btn.textContent = formatKeyCode(ke.code);
+      };
+      window.addEventListener('keydown', handler, true);
+    });
+  });
+
+  el.querySelector('[data-act="reset-keys"]')?.addEventListener('click', () => {
+    opts.settings.resetControls();
+    opts.onApply();
+  });
+
+  el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
+  return el;
+}
+
+export function buildOnlineLobbyEl(opts: {
+  lobby: LobbyState | null;
+  status: string;
+  isError: boolean;
+  isHost: boolean;
+  onHost: () => void;
+  onJoin: (code: string) => void;
+  onUpdateTrack: (trackId: string) => void;
+  onUpdateCC: (cc: CCClass) => void;
+  onToggleFillAI: (fill: boolean) => void;
+  onStartRace: () => void;
+  onLeave: () => void;
+  onBack: () => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+
+  if (!opts.lobby) {
+    el.innerHTML = `
+      <div class="screen-header">
+        <div>
+          <div class="screen-title">ONLINE MULTIPLAYER</div>
+          <div style="font-size:12px;color:var(--text-muted)">Zero-setup WebRTC peer-to-peer rooms — share a 4-letter code!</div>
+        </div>
+        <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;max-width:860px;margin:24px auto;width:100%">
+        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:14px">
+          <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-gold)">HOST A ROOM</div>
+          <p style="font-size:13px;color:var(--text-muted)">Create an instant online race lobby and share your 4-character code with up to 7 friends.</p>
+          <button class="btn btn-primary" data-act="host">Create Online Room</button>
+        </div>
+
+        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:14px">
+          <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-cyan)">JOIN A ROOM</div>
+          <input type="text" maxlength="6" placeholder="CODE" data-ref="code"
+            style="text-align:center;font-family:var(--font-display);font-size:28px;letter-spacing:0.2em;text-transform:uppercase;padding:10px;border-radius:12px;border:2px solid var(--border);background:rgba(0,0,0,0.45);color:#fff" />
+          <button class="btn btn-cyan" data-act="join">Join Room</button>
+        </div>
+      </div>
+
+      <div style="text-align:center;font-size:14px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${opts.status}</div>
+    `;
+
+    el.querySelector('[data-act="host"]')!.addEventListener('click', opts.onHost);
+    el.querySelector('[data-act="join"]')!.addEventListener('click', () => {
+      const code = (el.querySelector('[data-ref="code"]') as HTMLInputElement).value;
+      opts.onJoin(code);
+    });
+    el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
+    return el;
+  }
+
+  const l = opts.lobby;
+  el.innerHTML = `
+    <div class="screen-header">
+      <div>
+        <div class="screen-title">ONLINE LOBBY</div>
+        <div style="font-size:12px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${opts.status}</div>
+      </div>
+      <button class="btn btn-sm btn-ghost" data-act="leave">Leave Room</button>
+    </div>
+
+    <div style="display:grid;grid-template-columns:300px 1fr;gap:18px">
+      <div class="card" style="display:flex;flex-direction:column;gap:12px">
+        <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted);text-align:center">Room Code</div>
+        <div class="room-code-box">${l.roomCode}</div>
+        <button class="btn btn-sm" data-act="copy">📋 Copy Code</button>
+        <div class="field-row" style="margin-top:8px">
+          <label>Track</label>
+          <select data-ref="track" ${opts.isHost ? '' : 'disabled'}>
+            ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === l.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Class</label>
+          <select data-ref="cc" ${opts.isHost ? '' : 'disabled'}>
+            ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === l.cc ? 'selected' : ''}>${c}cc</option>`).join('')}
+          </select>
+        </div>
+        <div class="field-row">
+          <label>Fill Empty Slots with AI</label>
+          <input type="checkbox" data-ref="ai" ${l.fillAI ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
+        </div>
+        ${
+          opts.isHost
+            ? `<button class="btn btn-primary" data-act="start">Start Online Race!</button>`
+            : `<div style="text-align:center;font-size:13px;color:var(--text-muted)">Waiting for host to start...</div>`
+        }
+      </div>
+
+      <div class="card">
+        <div style="font-family:var(--font-display);font-size:18px;margin-bottom:12px">PLAYERS (${l.players.length}/8)</div>
+        <div class="player-slot-list">
+          ${l.players
+            .map((p) => {
+              const ch = getCharacter(p.loadout.characterId);
+              const kt = getKart(p.loadout.kartId);
+              return `
+                <div class="item-card selected">
+                  <div class="item-card-title">${p.name} ${p.isHost ? '👑' : ''}</div>
+                  <div class="item-card-sub">${ch.name} · ${kt.name}</div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </div>
+    </div>
+  `;
+
+  el.querySelector('[data-act="copy"]')?.addEventListener('click', () => {
+    navigator.clipboard?.writeText(l.roomCode).catch(() => {});
+  });
+  el.querySelector('[data-ref="track"]')?.addEventListener('change', (e) => opts.onUpdateTrack((e.target as HTMLSelectElement).value));
+  el.querySelector('[data-ref="cc"]')?.addEventListener('change', (e) => opts.onUpdateCC(Number((e.target as HTMLSelectElement).value) as CCClass));
+  el.querySelector('[data-ref="ai"]')?.addEventListener('change', (e) => opts.onToggleFillAI((e.target as HTMLInputElement).checked));
+  el.querySelector('[data-act="start"]')?.addEventListener('click', opts.onStartRace);
+  el.querySelector('[data-act="leave"]')?.addEventListener('click', opts.onLeave);
+
+  return el;
+}
+
+export function buildResultsEl(opts: {
+  summary: RaceResultSummary;
+  gpHasNext: boolean;
+  gpStandings?: Array<{ name: string; points: number; isLocal: boolean }>;
+  onNext: () => void;
+  onRetry: () => void;
+  onMenu: () => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+  const track = getTrack(opts.summary.trackId);
+
+  el.innerHTML = `
+    <div class="screen-header">
+      <div>
+        <div class="screen-title">${track.name} — RESULTS</div>
+        <div style="font-size:13px;color:var(--accent-gold);font-weight:700">
+          ${opts.summary.isNewBest ? '🎉 NEW PERSONAL RECORD!' : ''} Leaderboard Rank: #${opts.summary.leaderboardRank}
+        </div>
+      </div>
+      <div style="display:flex;gap:10px">
+        ${opts.gpHasNext ? `<button class="btn btn-primary" data-act="next">Next GP Track →</button>` : `<button class="btn btn-cyan" data-act="retry">Race Again</button>`}
+        <button class="btn" data-act="menu">Main Menu</button>
+      </div>
+    </div>
+
+    <div class="card" style="overflow-x:auto">
+      <table class="data-table">
+        <thead>
+          <tr><th>Pos</th><th>Driver</th><th>Combo</th><th>Total Time</th><th>Best Lap</th></tr>
+        </thead>
+        <tbody>
+          ${opts.summary.rows
+            .map((r) => {
+              const ch = getCharacter(r.loadout.characterId);
+              const kt = getKart(r.loadout.kartId);
+              const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '';
+              return `
+                <tr class="${r.isLocal ? 'is-player' : ''}">
+                  <td><strong>${medal} #${r.rank}</strong></td>
+                  <td>${r.name}</td>
+                  <td style="color:var(--text-muted)">${ch.name} / ${kt.name}</td>
+                  <td style="font-family:monospace;color:var(--accent-gold)">${formatTime(r.timeMs)}</td>
+                  <td style="font-family:monospace">${formatTime(r.bestLapMs)}</td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+
+    ${
+      opts.gpStandings
+        ? `<div class="card" style="margin-top:16px">
+             <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-gold);margin-bottom:10px">🏆 GRAND PRIX CUP STANDINGS</div>
+             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px">
+               ${opts.gpStandings
+                 .map(
+                   (g, i) => `
+                   <div class="item-card ${g.isLocal ? 'selected' : ''}">
+                     <div class="item-card-title">#${i + 1} ${g.name}</div>
+                     <div class="item-card-sub" style="color:var(--accent-gold);font-weight:800">${g.points} pts</div>
+                   </div>`
+                 )
+                 .join('')}
+             </div>
+           </div>`
+        : ''
+    }
+  `;
+
+  el.querySelector('[data-act="next"]')?.addEventListener('click', opts.onNext);
+  el.querySelector('[data-act="retry"]')?.addEventListener('click', opts.onRetry);
+  el.querySelector('[data-act="menu"]')?.addEventListener('click', opts.onMenu);
+
+  return el;
+}
