@@ -33,7 +33,7 @@ export function buildMainMenuEl(opts: {
       <button class="btn btn-primary menu-item" data-nav="GP"><span>🏆 Grand Prix</span><span>4 Races →</span></button>
       <button class="btn btn-cyan menu-item" data-nav="VS"><span>🏁 VS Race</span><span>Pick Map →</span></button>
       <button class="btn menu-item" data-nav="TT"><span>⏱ Time Trial</span><span>Ghost Run →</span></button>
-      <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online Multiplayer</span><span>Room Code →</span></button>
+      <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online</span><span>Room Code →</span></button>
       <div class="menu-row">
         <button class="btn" data-nav="GARAGE">🎨 Garage</button>
         <button class="btn" data-nav="LEADERBOARD">🏆 Leaderboards</button>

@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { CCClass, TrackDef, getTrack } from '../data/tracks';
 import { Loadout, buildAIRivalLoadouts, getCharacter } from '../data/roster';
 import { AudioEngine } from '../audio/AudioEngine';
+import { logger } from '../debug/Logger';
 import { SettingsStore } from '../storage/SettingsStore';
 import { GhostRecording, GhostSample, LeaderboardStore } from '../storage/LeaderboardStore';
 import { TrackSpline } from './TrackSpline';
 import { BuiltTrack, buildTrackScene } from '../rendering/TrackBuilder';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
+import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
 import { InputManager } from './InputManager';
 import {
   RacerState,
@@ -42,6 +44,7 @@ export interface RaceConfig {
   onHUDUpdate?: (hud: HUDState) => void;
   onSendNetState?: (state: NetRacerState) => void;
   onSendNetItem?: (action: ItemNetworkAction) => void;
+  onFatalError?: (message: string) => void;
 }
 
 export interface NetRacerState {
@@ -156,8 +159,19 @@ export class RaceEngine {
 
     const s = settings.get();
     const trackDef = getTrack(config.trackId);
+    logger.info('RACE', `Starting ${config.mode} on ${trackDef.name} (${config.cc}cc)`);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: s.graphicsQuality !== 'low' });
+    const glRes = createSafeWebGLRenderer({
+      antialias: s.graphicsQuality !== 'low',
+      alpha: false,
+      label: `Race:${trackDef.id}`,
+    });
+    if (!glRes.renderer) {
+      const msg = glRes.error ?? 'WebGL context could not be created for race view.';
+      this.config.onFatalError?.(msg);
+      throw new Error(msg);
+    }
+    this.renderer = glRes.renderer;
     this.renderer.setPixelRatio(
       s.graphicsQuality === 'low' ? 1 : s.graphicsQuality === 'medium' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1)
     );
@@ -256,6 +270,7 @@ export class RaceEngine {
     window.addEventListener('resize', this.onResize);
     this.audio.playMusic(trackDef.musicThemeId, false);
     this.audio.startEngine();
+    logger.info('RACE', `Track built (${this.spline.sampleCount} spline samples, ${this.racers.length} racers)`);
   }
 
   private setupRacers(): void {
@@ -366,27 +381,34 @@ export class RaceEngine {
 
   private loop = (now: number) => {
     if (!this.running) return;
-    const rawDt = (now - this.lastFrameTime) / 1000;
-    this.lastFrameTime = now;
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    try {
+      const rawDt = (now - this.lastFrameTime) / 1000;
+      this.lastFrameTime = now;
+      const dt = Math.min(0.05, Math.max(0.001, rawDt));
 
-    const localInput = this.input.poll();
-    if (localInput.pauseJustPressed) {
-      this.togglePause();
+      const localInput = this.input.poll();
+      if (localInput.pauseJustPressed) {
+        this.togglePause();
+      }
+
+      if (!this.paused) {
+        this.elapsedClock += dt;
+        this.stepSimulation(dt, localInput);
+      } else {
+        this.audio.updateEngine(0, false, false, true);
+      }
+
+      this.updateCamera(dt, localInput.lookBack);
+      this.renderer.render(this.scene, this.camera);
+      this.emitHUD();
+
+      this.rafId = requestAnimationFrame(this.loop);
+    } catch (err) {
+      this.running = false;
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('RACE', 'Race loop crashed', err);
+      this.config.onFatalError?.(msg);
     }
-
-    if (!this.paused) {
-      this.elapsedClock += dt;
-      this.stepSimulation(dt, localInput);
-    } else {
-      this.audio.updateEngine(0, false, false, true);
-    }
-
-    this.updateCamera(dt, localInput.lookBack);
-    this.renderer.render(this.scene, this.camera);
-    this.emitHUD();
-
-    this.rafId = requestAnimationFrame(this.loop);
   };
 
   private stepSimulation(dt: number, localInput: ReturnType<InputManager['poll']>): void {
@@ -414,6 +436,7 @@ export class RaceEngine {
         this.countdownTimer = 0;
         this.builtTrack.setStartLightState('go');
         this.showBanner('GO!', '#22c55e', 1.1);
+        logger.info('RACE', 'Countdown finished — GO!');
         for (const r of this.racers) {
           if (!r.isRemote) {
             applyRocketStart(r, {
@@ -481,6 +504,7 @@ export class RaceEngine {
         onGliderOpen: (rx) => rx.isLocal && this.audio.playGliderOpen(),
         onLap: (rx, newLap, isFinal) => {
           if (rx.isLocal) {
+            logger.info('RACE', `Lap ${newLap}/${this.spline.track.laps}${isFinal ? ' (FINAL)' : ''}`);
             this.audio.playLap(isFinal);
             if (isFinal) {
               this.audio.setFinalLap(true);
@@ -492,6 +516,7 @@ export class RaceEngine {
         },
         onFinish: (rx) => {
           if (rx.isLocal) {
+            logger.info('RACE', `Finished rank #${rx.rank} in ${Math.round(rx.finishTimeMs)}ms`);
             this.showBanner('FINISH!', '#22c55e', 3.0);
             this.audio.playFinish(rx.rank);
             this.audio.setMusicOverride('victory');

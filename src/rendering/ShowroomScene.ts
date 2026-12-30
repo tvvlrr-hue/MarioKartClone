@@ -1,17 +1,21 @@
 import * as THREE from 'three';
 import { Loadout } from '../data/roster';
+import { logger } from '../debug/Logger';
 import { BuiltKart, buildKartMesh } from './KartBuilder';
+import { createSafeWebGLRenderer } from './WebGLUtils';
 
 export class ShowroomScene {
-  private renderer: THREE.WebGLRenderer;
-  private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
-  private podium: THREE.Group;
-  private kartHolder: THREE.Group;
+  private renderer: THREE.WebGLRenderer | null = null;
+  private scene: THREE.Scene | null = null;
+  private camera: THREE.PerspectiveCamera | null = null;
+  private podium: THREE.Group | null = null;
+  private kartHolder: THREE.Group | null = null;
   private currentKart: BuiltKart | null = null;
+  private fallbackEl: HTMLDivElement | null = null;
   private rafId: number | null = null;
   private running = false;
   private lastTime = 0;
+  private loopCrashed = false;
 
   private orbitYaw = 0.6;
   private autoRotate = true;
@@ -21,9 +25,31 @@ export class ShowroomScene {
   private gliderAmt = 0;
   private container: HTMLElement;
 
+  public readonly webglReady: boolean;
+  public readonly webglError: string | null;
+  public readonly gpuInfo: string;
+
   constructor(container: HTMLElement) {
     this.container = container;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    const res = createSafeWebGLRenderer({ antialias: true, alpha: true, label: 'Showroom' });
+
+    if (!res.renderer) {
+      this.webglReady = false;
+      this.webglError = res.error ?? 'WebGL unavailable';
+      this.gpuInfo = `Unavailable (${this.webglError})`;
+      const fb = document.createElement('div');
+      fb.className = 'webgl-fallback-banner';
+      fb.innerHTML = `<strong>3D preview unavailable (WebGL disabled/blocked).</strong><br/>Menus, Garage stats, Leaderboards & Settings still work. Press <code>F9</code> or click <strong>Logs</strong> for details.`;
+      this.container.appendChild(fb);
+      this.fallbackEl = fb;
+      return;
+    }
+
+    this.webglReady = true;
+    this.webglError = null;
+    this.gpuInfo = res.info ?? 'WebGL ready';
+    this.renderer = res.renderer;
+
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -118,6 +144,7 @@ export class ShowroomScene {
   };
 
   public onResize = () => {
+    if (!this.renderer || !this.camera) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
     this.camera.aspect = w / h;
@@ -126,12 +153,17 @@ export class ShowroomScene {
   };
 
   public setLoadout(loadout: Loadout): void {
-    if (this.currentKart) {
-      this.kartHolder.remove(this.currentKart.root);
+    if (!this.kartHolder) return;
+    try {
+      if (this.currentKart) {
+        this.kartHolder.remove(this.currentKart.root);
+      }
+      this.currentKart = buildKartMesh(loadout);
+      this.kartHolder.add(this.currentKart.root);
+      this.currentKart.setGliderOpen(this.gliderAmt);
+    } catch (err) {
+      logger.error('WEBGL', 'Failed to build kart preview mesh', err);
     }
-    this.currentKart = buildKartMesh(loadout);
-    this.kartHolder.add(this.currentKart.root);
-    this.currentKart.setGliderOpen(this.gliderAmt);
   }
 
   public setGliderPreview(open: boolean): void {
@@ -139,6 +171,7 @@ export class ShowroomScene {
   }
 
   public setOffsetMode(mode: 'menu' | 'garage'): void {
+    if (!this.camera) return;
     if (mode === 'menu') {
       this.camera.position.set(-1.35, 2.25, 6.2);
       this.camera.lookAt(-0.9, 1.0, 0);
@@ -149,7 +182,7 @@ export class ShowroomScene {
   }
 
   public start(): void {
-    if (this.running) return;
+    if (!this.webglReady || this.running || this.loopCrashed) return;
     this.running = true;
     this.lastTime = performance.now();
     this.loop(this.lastTime);
@@ -164,37 +197,50 @@ export class ShowroomScene {
   }
 
   private loop = (now: number) => {
-    if (!this.running) return;
-    const dt = Math.min(0.05, (now - this.lastTime) / 1000);
-    this.lastTime = now;
+    if (!this.running || !this.renderer || !this.scene || !this.camera || !this.podium) return;
+    try {
+      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+      this.lastTime = now;
 
-    if (this.autoRotate) {
-      this.orbitYaw += dt * 0.42;
+      if (this.autoRotate) {
+        this.orbitYaw += dt * 0.42;
+      }
+      this.podium.rotation.y = this.orbitYaw;
+
+      const targetGlider = this.gliderPreview ? 1 : 0;
+      this.gliderAmt += (targetGlider - this.gliderAmt) * Math.min(1, dt * 8);
+      if (this.currentKart) {
+        this.currentKart.setGliderOpen(this.gliderAmt);
+        this.currentKart.setWheelAnim(Math.sin(now * 0.0014) * 0.22, dt * 3.0);
+        this.currentKart.bodyPivot.position.y = Math.sin(now * 0.003) * 0.04 + this.gliderAmt * 0.55;
+      }
+
+      this.renderer.render(this.scene, this.camera);
+      this.rafId = requestAnimationFrame(this.loop);
+    } catch (err) {
+      this.loopCrashed = true;
+      this.running = false;
+      logger.error('WEBGL', 'Showroom render loop stopped due to error', err);
     }
-    this.podium.rotation.y = this.orbitYaw;
-
-    const targetGlider = this.gliderPreview ? 1 : 0;
-    this.gliderAmt += (targetGlider - this.gliderAmt) * Math.min(1, dt * 8);
-    if (this.currentKart) {
-      this.currentKart.setGliderOpen(this.gliderAmt);
-      this.currentKart.setWheelAnim(Math.sin(now * 0.0014) * 0.22, dt * 3.0);
-      this.currentKart.bodyPivot.position.y = Math.sin(now * 0.003) * 0.04 + (this.gliderAmt * 0.55);
-    }
-
-    this.renderer.render(this.scene, this.camera);
-    this.rafId = requestAnimationFrame(this.loop);
   };
 
   public dispose(): void {
     this.stop();
-    const dom = this.renderer.domElement;
-    dom.removeEventListener('pointerdown', this.onPointerDown);
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
-    window.removeEventListener('resize', this.onResize);
-    this.renderer.dispose();
-    if (dom.parentNode === this.container) {
-      this.container.removeChild(dom);
+    if (this.fallbackEl && this.fallbackEl.parentNode === this.container) {
+      this.container.removeChild(this.fallbackEl);
+      this.fallbackEl = null;
+    }
+    if (this.renderer) {
+      const dom = this.renderer.domElement;
+      dom.removeEventListener('pointerdown', this.onPointerDown);
+      window.removeEventListener('pointermove', this.onPointerMove);
+      window.removeEventListener('pointerup', this.onPointerUp);
+      window.removeEventListener('resize', this.onResize);
+      this.renderer.dispose();
+      if (dom.parentNode === this.container) {
+        this.container.removeChild(dom);
+      }
+      this.renderer = null;
     }
   }
 }

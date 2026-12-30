@@ -1,4 +1,5 @@
 import { AudioEngine } from '../audio/AudioEngine';
+import { logger } from '../debug/Logger';
 import { CCClass, TRACKS } from '../data/tracks';
 import { getCharacter, getKart } from '../data/roster';
 import { SettingsStore } from '../storage/SettingsStore';
@@ -8,6 +9,7 @@ import { RaceEngine, RaceMode, RaceParticipant, RaceResultSummary } from '../gam
 import { LobbyState, MultiplayerManager } from '../net/MultiplayerManager';
 import { GarageUI } from './GarageUI';
 import { HUD } from './HUD';
+import { LogDrawer } from './LogDrawer';
 import {
   buildLeaderboardEl,
   buildMainMenuEl,
@@ -26,6 +28,7 @@ export class AppController {
   private stageLayer: HTMLDivElement;
   private uiLayer: HTMLDivElement;
   private musicChip: HTMLButtonElement;
+  private logDrawer: LogDrawer;
 
   private audio = new AudioEngine();
   private settings = new SettingsStore();
@@ -65,9 +68,13 @@ export class AppController {
       this.updateMusicChip();
     });
 
+    this.logDrawer = new LogDrawer();
+
     this.root.appendChild(this.stageLayer);
     this.root.appendChild(this.uiLayer);
     this.root.appendChild(this.musicChip);
+    this.root.appendChild(this.logDrawer.chip);
+    this.root.appendChild(this.logDrawer.overlay);
 
     this.mp = new MultiplayerManager({
       onLobbyChange: () => {
@@ -76,6 +83,8 @@ export class AppController {
       onStatus: (msg, isError = false) => {
         this.onlineStatus = msg;
         this.onlineError = isError;
+        if (isError) logger.warn('NET', msg);
+        else logger.info('NET', msg);
         if (this.screen === 'online') this.renderScreen();
       },
       onRaceStart: (lobby) => this.startOnlineRace(lobby),
@@ -116,10 +125,17 @@ export class AppController {
 
   private ensureShowroom(): void {
     if (!this.showroom) {
-      this.showroom = new ShowroomScene(this.stageLayer);
-      this.showroom.setLoadout(this.settings.get().lastLoadout);
+      try {
+        this.showroom = new ShowroomScene(this.stageLayer);
+        this.showroom.setLoadout(this.settings.get().lastLoadout);
+        this.logDrawer.setContext(this.screen, this.showroom.gpuInfo);
+      } catch (err) {
+        logger.error('WEBGL', 'Failed to initialize ShowroomScene', err);
+        this.showroom = null;
+        this.logDrawer.setContext(this.screen, 'Showroom failed');
+      }
     }
-    this.showroom.start();
+    this.showroom?.start();
   }
 
   private destroyShowroom(): void {
@@ -139,6 +155,8 @@ export class AppController {
 
   private showScreen(name: ScreenName): void {
     this.screen = name;
+    logger.info('UI', `Screen -> ${name}`);
+    this.logDrawer.setContext(name, this.showroom?.gpuInfo);
     if (name !== 'racing') {
       this.teardownRace();
       this.ensureShowroom();
@@ -334,10 +352,29 @@ export class AppController {
     }
   }
 
+  private showRaceError(message: string): void {
+    this.teardownRace();
+    this.uiLayer.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'pause-modal';
+    box.innerHTML = `
+      <div class="card pause-card" style="max-width:460px;border-color:#ef4444">
+        <div class="screen-title" style="font-size:24px;color:#fca5a5;-webkit-text-fill-color:#fca5a5">RACE ERROR</div>
+        <div style="font-size:13px;color:#e2e8f0;line-height:1.5">${message}</div>
+        <button class="btn btn-cyan" data-act="logs">Open Diagnostic Logs</button>
+        <button class="btn btn-primary" data-act="menu">Back to Menu</button>
+      </div>
+    `;
+    box.querySelector('[data-act="logs"]')!.addEventListener('click', () => this.logDrawer.setOpen(true));
+    box.querySelector('[data-act="menu"]')!.addEventListener('click', () => this.showScreen('menu'));
+    this.uiLayer.appendChild(box);
+  }
+
   private startRace(trackId: string, cc: CCClass, mode: RaceMode, participants?: RaceParticipant[]): void {
     this.destroyShowroom();
     this.teardownRace();
     this.screen = 'racing';
+    this.logDrawer.setContext(`racing:${trackId}`);
     this.updateMusicChip();
     this.uiLayer.innerHTML = '';
 
@@ -357,30 +394,37 @@ export class AppController {
     });
     this.uiLayer.appendChild(this.hud.el);
 
-    this.raceEngine = new RaceEngine(this.stageLayer, this.audio, this.settings, this.leaderboards, {
-      trackId,
-      cc,
-      mode,
-      localLoadout: s.lastLoadout,
-      localName: s.playerName,
-      participants,
-      onHUDUpdate: (hudState) => this.hud?.update(hudState),
-      onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
-      onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,
-      onFinishRace: (summary) => {
-        this.lastResults = summary;
-        if (summary.mode === 'GP') {
-          for (const row of summary.rows) {
-            const pts = GP_POINTS[row.rank - 1] ?? 0;
-            const prev = this.gpPoints.get(row.name) ?? { name: row.name, points: 0, isLocal: row.isLocal };
-            prev.points += pts;
-            this.gpPoints.set(row.name, prev);
+    try {
+      this.raceEngine = new RaceEngine(this.stageLayer, this.audio, this.settings, this.leaderboards, {
+        trackId,
+        cc,
+        mode,
+        localLoadout: s.lastLoadout,
+        localName: s.playerName,
+        participants,
+        onHUDUpdate: (hudState) => this.hud?.update(hudState),
+        onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
+        onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,
+        onFatalError: (msg) => this.showRaceError(msg),
+        onFinishRace: (summary) => {
+          this.lastResults = summary;
+          if (summary.mode === 'GP') {
+            for (const row of summary.rows) {
+              const pts = GP_POINTS[row.rank - 1] ?? 0;
+              const prev = this.gpPoints.get(row.name) ?? { name: row.name, points: 0, isLocal: row.isLocal };
+              prev.points += pts;
+              this.gpPoints.set(row.name, prev);
+            }
           }
-        }
-        this.showScreen('results');
-      },
-    });
-    this.raceEngine.start();
+          this.showScreen('results');
+        },
+      });
+      this.raceEngine.start();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('RACE', 'Failed to start race', err);
+      this.showRaceError(msg);
+    }
   }
 
   private startOnlineRace(lobby: LobbyState): void {

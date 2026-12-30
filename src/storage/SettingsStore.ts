@@ -1,4 +1,5 @@
 import { DEFAULT_LOADOUT, Loadout } from '../data/roster';
+import { logger } from '../debug/Logger';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type MultiplayerMode = 'p2p' | 'ws';
@@ -71,10 +72,14 @@ export class SettingsStore {
     this.data = this.load();
   }
 
+  private cloneDefaults(): GameSettings {
+    return JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as GameSettings;
+  }
+
   private load(): GameSettings {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return structuredClone(DEFAULT_SETTINGS);
+      if (!raw) return this.cloneDefaults();
       const parsed = JSON.parse(raw) as Partial<GameSettings>;
       return {
         ...DEFAULT_SETTINGS,
@@ -82,8 +87,9 @@ export class SettingsStore {
         controls: { ...DEFAULT_CONTROLS, ...(parsed.controls ?? {}) },
         lastLoadout: { ...DEFAULT_LOADOUT, ...(parsed.lastLoadout ?? {}) },
       };
-    } catch {
-      return structuredClone(DEFAULT_SETTINGS);
+    } catch (err) {
+      logger.warn('STORAGE', 'Could not load settings from localStorage; using defaults', err);
+      return this.cloneDefaults();
     }
   }
 
@@ -121,7 +127,9 @@ export class SettingsStore {
   private save(): void {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
-    } catch {}
+    } catch (err) {
+      logger.warn('STORAGE', 'Could not persist settings to localStorage', err);
+    }
   }
 
   public subscribe(fn: (s: GameSettings) => void): () => void {
