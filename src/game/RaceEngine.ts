@@ -11,6 +11,7 @@ import { BuiltTrack, buildTrackScene } from '../rendering/TrackBuilder';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
 import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
+import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
 import { InputManager } from './InputManager';
 import {
   RacerState,
@@ -197,6 +198,7 @@ export class RaceEngine {
 
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2(trackDef.fogColor, trackDef.fogDensity);
+    applyProceduralEnvironment(this.renderer, this.scene, trackDef.theme);
 
     this.camera = new THREE.PerspectiveCamera(
       62,

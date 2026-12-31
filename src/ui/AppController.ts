@@ -7,12 +7,16 @@ import { SettingsStore } from '../storage/SettingsStore';
 import { LeaderboardStore } from '../storage/LeaderboardStore';
 import { ShowroomScene } from '../rendering/ShowroomScene';
 import { RaceEngine, RaceMode, RaceParticipant, RaceResultSummary } from '../game/RaceEngine';
+import { ArenaDifficulty, ArenaEngine, ArenaMatchResult } from '../game/ArenaEngine';
 import { LobbyState, MultiplayerManager } from '../net/MultiplayerManager';
 import { GarageUI } from './GarageUI';
 import { HUD } from './HUD';
+import { ArenaHUD } from './ArenaHUD';
 import { LogDrawer } from './LogDrawer';
 import { DebugSandbox } from './DebugSandbox';
 import {
+  buildArenaResultsEl,
+  buildArenaSetupEl,
   buildLeaderboardEl,
   buildMainMenuEl,
   buildOnlineLobbyEl,
@@ -21,7 +25,7 @@ import {
   buildTrackSelectEl,
 } from './MenusUI';
 
-type ScreenName = 'menu' | 'trackSelect' | 'garage' | 'leaderboard' | 'settings' | 'online' | 'racing' | 'results';
+type ScreenName = 'menu' | 'trackSelect' | 'arenaSetup' | 'garage' | 'leaderboard' | 'settings' | 'online' | 'racing' | 'arena' | 'results' | 'arenaResults';
 
 const GP_POINTS = [15, 12, 10, 8, 6, 4, 2, 1];
 
@@ -38,7 +42,9 @@ export class AppController {
   private leaderboards = new LeaderboardStore();
   private showroom: ShowroomScene | null = null;
   private raceEngine: RaceEngine | null = null;
+  private arenaEngine: ArenaEngine | null = null;
   private hud: HUD | null = null;
+  private arenaHud: ArenaHUD | null = null;
   private mp: MultiplayerManager;
 
   private screen: ScreenName = 'menu';
@@ -47,6 +53,10 @@ export class AppController {
   private selectedCC: CCClass = 150;
   private lbTrackId = TRACKS[0].id;
   private lbCC: CCClass = 150;
+  private arenaTeamSize: 0 | 1 | 2 | 3 = 2;
+  private arenaLengthSec = 180;
+  private arenaDifficulty: ArenaDifficulty = 'pro';
+  private lastArenaResult: ArenaMatchResult | null = null;
 
   private gpIndex = 0;
   private gpPoints = new Map<string, { name: string; points: number; isLocal: boolean }>();
@@ -76,7 +86,7 @@ export class AppController {
       isInRace: () => this.raceEngine !== null,
       onGiveItem: (item) => this.raceEngine?.giveLocalItem(item),
       onBoost: () => this.raceEngine?.triggerLocalBoost(),
-      onToggleBot: () => this.raceEngine?.toggleBotMode() ?? false,
+      onToggleBot: () => this.arenaEngine ? this.arenaEngine.toggleBotMode() : (this.raceEngine?.toggleBotMode() ?? false),
       onWarpGlider: () => this.raceEngine?.warpLocalToGlider(),
       onFinalLap: () => this.raceEngine?.jumpToFinalLap(),
       onFinishNow: () => this.raceEngine?.finishNow(),
@@ -134,19 +144,27 @@ export class AppController {
     // Direct-boot CLI/URL playtest flags (Starter Pack 09 Autonomous Playtest Protocol)
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
-      const trackParam = params.get('track') || TRACKS[0].id;
-      const trackId = TRACKS.some((t) => t.id === trackParam) ? trackParam : TRACKS[0].id;
-      const ccNum = Number(params.get('cc') || 150);
-      const cc = ([50, 100, 150, 200].includes(ccNum) ? ccNum : 150) as CCClass;
       const modeParam = (params.get('mode') || 'VS').toUpperCase();
-      const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' ? modeParam : 'VS';
       const botMode = params.get('bot') === '1';
       const skipCountdown = params.get('skipCountdown') === '1';
-      this.selectedTrackId = trackId;
-      this.selectedCC = cc;
-      this.pendingMode = mode;
-      logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown}`);
-      this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown });
+      if (modeParam === 'ARENA') {
+        const ts = Number(params.get('teamSize') ?? 2);
+        const teamSize = ([0, 1, 2, 3].includes(ts) ? ts : 2) as 0 | 1 | 2 | 3;
+        this.arenaTeamSize = teamSize;
+        logger.info('PLAYTEST', `Autostart ARENA -> ${teamSize}v${teamSize}, bot=${botMode}, skipCountdown=${skipCountdown}`);
+        this.startArena({ botMode, skipCountdown });
+      } else {
+        const trackParam = params.get('track') || TRACKS[0].id;
+        const trackId = TRACKS.some((t) => t.id === trackParam) ? trackParam : TRACKS[0].id;
+        const ccNum = Number(params.get('cc') || 150);
+        const cc = ([50, 100, 150, 200].includes(ccNum) ? ccNum : 150) as CCClass;
+        const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' ? modeParam : 'VS';
+        this.selectedTrackId = trackId;
+        this.selectedCC = cc;
+        this.pendingMode = mode;
+        logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown}`);
+        this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown });
+      }
     } else {
       this.ensureShowroom();
       this.showScreen('menu');
@@ -160,9 +178,10 @@ export class AppController {
 
   private updateMusicChip(): void {
     const s = this.settings.get();
+    const inPlay = this.screen === 'racing' || this.screen === 'arena';
     this.musicChip.textContent = s.muted ? '🔇 Audio Off' : '♪ Music On';
-    this.musicChip.style.display = this.screen === 'racing' ? 'none' : 'inline-flex';
-    document.body.classList.toggle('is-racing', this.screen === 'racing');
+    this.musicChip.style.display = inPlay ? 'none' : 'inline-flex';
+    document.body.classList.toggle('is-racing', inPlay);
   }
 
   private ensureShowroom(): void {
@@ -192,7 +211,12 @@ export class AppController {
       this.raceEngine.dispose();
       this.raceEngine = null;
     }
+    if (this.arenaEngine) {
+      this.arenaEngine.dispose();
+      this.arenaEngine = null;
+    }
     this.hud = null;
+    this.arenaHud = null;
   }
 
   private showScreen(name: ScreenName): void {
@@ -201,11 +225,11 @@ export class AppController {
     bugSnap.telemetry.booted = true;
     logger.info('UI', `Screen -> ${name}`);
     this.logDrawer.setContext(name, this.showroom?.gpuInfo);
-    if (name !== 'racing') {
+    if (name !== 'racing' && name !== 'arena') {
       this.teardownRace();
       this.ensureShowroom();
       this.showroom?.setOffsetMode(name === 'garage' ? 'garage' : 'menu');
-      if (name !== 'results') this.audio.playMusic('menu');
+      if (name !== 'results' && name !== 'arenaResults') this.audio.playMusic('menu');
     }
     this.updateMusicChip();
     this.renderScreen();
@@ -229,6 +253,8 @@ export class AppController {
           if (target === 'GP' || target === 'VS' || target === 'TT') {
             this.pendingMode = target;
             this.showScreen('trackSelect');
+          } else if (target === 'ARENA') {
+            this.showScreen('arenaSetup');
           } else if (target === 'ONLINE') {
             this.showScreen('online');
           } else if (target === 'GARAGE') {
@@ -393,6 +419,94 @@ export class AppController {
         },
       });
       this.uiLayer.appendChild(res);
+    } else if (this.screen === 'arenaSetup') {
+      const setup = buildArenaSetupEl({
+        teamSize: this.arenaTeamSize,
+        matchSeconds: this.arenaLengthSec,
+        difficulty: this.arenaDifficulty,
+        onSelectSize: (sz) => {
+          this.audio.playUI('click');
+          this.arenaTeamSize = sz;
+          this.renderScreen();
+        },
+        onSelectLength: (sec) => {
+          this.audio.playUI('click');
+          this.arenaLengthSec = sec;
+          this.renderScreen();
+        },
+        onSelectDifficulty: (d) => {
+          this.audio.playUI('click');
+          this.arenaDifficulty = d;
+          this.renderScreen();
+        },
+        onStart: () => {
+          this.audio.playUI('select');
+          this.startArena();
+        },
+        onBack: () => {
+          this.audio.playUI('back');
+          this.showScreen('menu');
+        },
+      });
+      this.uiLayer.appendChild(setup);
+    } else if (this.screen === 'arenaResults' && this.lastArenaResult) {
+      const ar = buildArenaResultsEl({
+        result: this.lastArenaResult,
+        onRematch: () => {
+          this.audio.playUI('select');
+          this.startArena();
+        },
+        onMenu: () => {
+          this.audio.playUI('back');
+          this.showScreen('menu');
+        },
+      });
+      this.uiLayer.appendChild(ar);
+    }
+  }
+
+  private startArena(opts?: { botMode?: boolean; skipCountdown?: boolean }): void {
+    this.destroyShowroom();
+    this.teardownRace();
+    this.screen = 'arena';
+    this.logDrawer.setContext('arena');
+    this.updateMusicChip();
+    this.uiLayer.innerHTML = '';
+
+    const s = this.settings.get();
+    this.arenaHud = new ArenaHUD({
+      onResume: () => this.arenaEngine?.setPaused(false),
+      onRestart: () => this.startArena(opts),
+      onQuit: () => this.showScreen('menu'),
+      onToggleMute: () => {
+        const cur = this.settings.get();
+        this.settings.update({ muted: !cur.muted });
+        this.syncAudioVolumes();
+      },
+    });
+    this.uiLayer.appendChild(this.arenaHud.el);
+
+    try {
+      this.arenaEngine = new ArenaEngine(this.stageLayer, this.audio, this.settings, {
+        teamSize: this.arenaTeamSize,
+        matchSeconds: this.arenaLengthSec,
+        difficulty: this.arenaDifficulty,
+        localLoadout: s.lastLoadout,
+        localName: s.playerName,
+        botMode: opts?.botMode,
+        skipCountdown: opts?.skipCountdown,
+        onHUDUpdate: (h) => this.arenaHud?.update(h),
+        onFatalError: (msg) => this.showRaceError(msg),
+        onMatchEnd: (res) => {
+          this.lastArenaResult = res;
+          this.showScreen('arenaResults');
+        },
+      });
+      this.arenaEngine.start();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      logger.error('ARENA', 'Failed to start Turbo Strike', err);
+      this.showRaceError(msg);
     }
   }
 

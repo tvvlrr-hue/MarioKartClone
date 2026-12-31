@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { TrackDef } from '../data/tracks';
 import { TrackSpline } from '../game/TrackSpline';
+import { getLavaTextures, getRoadPBRTextures, getSkyscraperFacadeTexture } from './MaterialLibrary';
 
 export interface WorldItemBox {
   mesh: THREE.Group;
@@ -263,8 +264,9 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   const sky = makeSkyDome(track);
   group.add(sky);
 
-  // Main Road Surface
-  const roadTex = makeRoadTexture(track);
+  // Main Road Surface (PBR Albedo + Bump + Roughness — preserves fixed +up winding!)
+  const roadPbr = getRoadPBRTextures(track);
+  const roadTex = roadPbr.map;
   const uvRepeatV = Math.max(12, Math.round(spline.totalLength / 48));
   const roadGeo = buildRibbon(
     spline,
@@ -274,11 +276,14 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
     uvRepeatV
   );
   const roadMat = new THREE.MeshStandardMaterial({
-    map: roadTex,
-    roughness: track.theme === 'rainbow' ? 0.25 : 0.72,
-    metalness: track.theme === 'rainbow' ? 0.2 : 0.08,
+    map: roadPbr.map,
+    bumpMap: roadPbr.bumpMap,
+    bumpScale: track.theme === 'rainbow' ? 0.03 : 0.08,
+    roughnessMap: roadPbr.roughnessMap ?? null,
+    roughness: track.theme === 'rainbow' ? 0.25 : 0.85,
+    metalness: track.theme === 'rainbow' ? 0.25 : track.theme === 'neon' ? 0.18 : 0.06,
     emissive: track.theme === 'rainbow' ? new THREE.Color('#ffffff') : new THREE.Color('#000000'),
-    emissiveMap: track.theme === 'rainbow' ? roadTex : null,
+    emissiveMap: track.theme === 'rainbow' ? roadPbr.map : null,
     emissiveIntensity: track.theme === 'rainbow' ? 0.68 : 0,
     side: THREE.DoubleSide,
   });
@@ -511,13 +516,17 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   }
 
   // Theme Scenery + Sharp-Turn Sightline Chevrons + Overhead Arches + Grandstands
-  addScenery(group, spline);
+  addScenery(group, spline, animatedTextures);
   addRacingSightlines(group, spline);
 
   const update = (time: number, dt: number) => {
     // Scroll boost/glider chevron textures
     boostTex.offset.y = -(time * 1.9) % 1;
     gliderTex.offset.y = -(time * 1.6) % 1;
+    for (let i = 2; i < animatedTextures.length; i++) {
+      animatedTextures[i].offset.x = (time * 0.025) % 1;
+      animatedTextures[i].offset.y = (time * 0.018) % 1;
+    }
 
     // Spin & bob item boxes
     for (const ib of itemBoxes) {
@@ -573,7 +582,7 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   return { group, itemBoxes, coins, startLights, animatedTextures, update, setStartLightState, dispose };
 }
 
-function addScenery(group: THREE.Group, spline: TrackSpline): void {
+function addScenery(group: THREE.Group, spline: TrackSpline, animatedTextures: THREE.Texture[]): void {
   const theme = spline.track.theme;
 
   if (theme === 'sunburst') {
@@ -587,25 +596,39 @@ function addScenery(group: THREE.Group, spline: TrackSpline): void {
     ground.receiveShadow = true;
     group.add(ground);
 
-    // Stylized trees around circuit
+    // Stylized multi-tier trees around circuit (varied scale, rotation & shade for anti-repetition)
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.9 });
     const leafMatA = new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.8 });
     const leafMatB = new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.8 });
+    const leafMatC = new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.82 });
     for (let i = 0; i < spline.sampleCount; i += 14) {
       const sm = spline.samples[i];
       for (const side of [-1, 1]) {
         const dist = sm.halfWidth + 22 + (i % 7) * 5;
         const pos = sm.pos.clone().addScaledVector(sm.left, side * dist);
-        // Avoid overlapping track center
         const tree = new THREE.Group();
         tree.position.set(pos.x, -4.5, pos.z);
-        const h = 7 + (i % 5) * 1.8;
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.9, h * 0.45, 7), trunkMat);
+        const scale = 0.85 + ((i * 37) % 10) * 0.055;
+        tree.scale.setScalar(scale);
+        tree.rotation.y = (i * 1.7 + side) % (Math.PI * 2);
+        const h = 8 + (i % 5) * 1.8;
+        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.95, h * 0.45, 7), trunkMat);
         trunk.position.y = h * 0.22;
-        const crown = new THREE.Mesh(new THREE.ConeGeometry(3.5 + (i % 3), h * 0.85, 8), i % 2 === 0 ? leafMatA : leafMatB);
-        crown.position.y = h * 0.72;
-        crown.castShadow = true;
-        tree.add(trunk, crown);
+        if (i % 3 === 0) {
+          // Broadleaf canopy
+          const puff = new THREE.Mesh(new THREE.DodecahedronGeometry(4.2, 0), leafMatB);
+          puff.position.y = h * 0.65;
+          puff.castShadow = true;
+          tree.add(trunk, puff);
+        } else {
+          // Layered pine
+          const c1 = new THREE.Mesh(new THREE.ConeGeometry(4.2, h * 0.55, 8), i % 2 === 0 ? leafMatA : leafMatC);
+          c1.position.y = h * 0.56;
+          c1.castShadow = true;
+          const c2 = new THREE.Mesh(new THREE.ConeGeometry(2.8, h * 0.48, 8), leafMatB);
+          c2.position.y = h * 0.92;
+          tree.add(trunk, c1, c2);
+        }
         group.add(tree);
       }
     }
@@ -639,28 +662,59 @@ function addScenery(group: THREE.Group, spline: TrackSpline): void {
     grid.position.y = -39.5;
     group.add(grid);
 
-    // Neon skyscrapers
-    const bMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4, metalness: 0.6 });
+    // Neon skyscrapers with lit procedural window facade textures
+    const facadeCyan = getSkyscraperFacadeTexture('#00f5ff');
+    const facadeMag = getSkyscraperFacadeTexture('#ec4899');
+    const bMatCyan = new THREE.MeshStandardMaterial({
+      map: facadeCyan.map,
+      emissive: '#ffffff',
+      emissiveMap: facadeCyan.emissiveMap ?? null,
+      emissiveIntensity: 0.9,
+      bumpMap: facadeCyan.bumpMap,
+      bumpScale: 0.08,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
+    const bMatMag = new THREE.MeshStandardMaterial({
+      map: facadeMag.map,
+      emissive: '#ffffff',
+      emissiveMap: facadeMag.emissiveMap ?? null,
+      emissiveIntensity: 0.9,
+      bumpMap: facadeMag.bumpMap,
+      bumpScale: 0.08,
+      roughness: 0.35,
+      metalness: 0.55,
+    });
     const winCyan = new THREE.MeshBasicMaterial({ color: 0x00f5ff });
     const winMag = new THREE.MeshBasicMaterial({ color: 0xec4899 });
     for (let i = 0; i < 36; i++) {
       const ang = (i / 36) * Math.PI * 2;
       const dist = 340 + (i % 4) * 55;
       const w = 22 + (i % 5) * 8;
-      const h = 90 + (i % 7) * 28;
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), bMat);
+      const h = 95 + (i % 7) * 28;
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), i % 2 === 0 ? bMatCyan : bMatMag);
       tower.position.set(Math.cos(ang) * dist + 120, h / 2 - 40, Math.sin(ang) * dist);
       group.add(tower);
 
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 1.2, 3, w + 1.2), i % 2 === 0 ? winCyan : winMag);
-      trim.position.set(tower.position.x, tower.position.y + h * 0.35, tower.position.z);
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w + 1.4, 3.2, w + 1.4), i % 2 === 0 ? winCyan : winMag);
+      trim.position.set(tower.position.x, tower.position.y + h * 0.42, tower.position.z);
       group.add(trim);
     }
   } else if (theme === 'magma') {
-    // Glowing lava sea
+    // Glowing scrolling cracked magma sea
+    const lavaPbr = getLavaTextures();
+    animatedTextures.push(lavaPbr.map);
     const lava = new THREE.Mesh(
       new THREE.PlaneGeometry(1800, 1800),
-      new THREE.MeshBasicMaterial({ color: '#ea580c' })
+      new THREE.MeshStandardMaterial({
+        map: lavaPbr.map,
+        emissive: '#ff6b00',
+        emissiveMap: lavaPbr.emissiveMap ?? lavaPbr.map,
+        emissiveIntensity: 0.95,
+        bumpMap: lavaPbr.bumpMap,
+        bumpScale: 0.25,
+        roughness: 0.7,
+      })
     );
     lava.rotation.x = -Math.PI / 2;
     lava.position.y = -22;

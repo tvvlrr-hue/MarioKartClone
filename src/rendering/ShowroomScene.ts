@@ -3,6 +3,7 @@ import { Loadout } from '../data/roster';
 import { logger } from '../debug/Logger';
 import { BuiltKart, buildKartMesh } from './KartBuilder';
 import { createSafeWebGLRenderer } from './WebGLUtils';
+import { applyProceduralEnvironment } from './MaterialLibrary';
 
 export class ShowroomScene {
   private renderer: THREE.WebGLRenderer | null = null;
@@ -59,6 +60,7 @@ export class ShowroomScene {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    applyProceduralEnvironment(this.renderer, this.scene, 'studio');
 
     this.camera = new THREE.PerspectiveCamera(
       40,

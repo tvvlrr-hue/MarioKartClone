@@ -5,9 +5,10 @@
 ---
 
 ## 1. PROJECT IDENTITY & STACK
-* **Game:** **SHELLSHOCK GP** — 3D Arcade Kart Racing
+* **Game:** **SHELLSHOCK GP** — 3D Arcade Kart Racing & **TURBO STRIKE** Soccar Arena
 * **Mode:** Improve Existing Game (In-Place Upgrade — preserving all existing features)
 * **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + PeerJS WebRTC
+* **Rendering Pipeline:** Procedural PBR (`MeshPhysicalMaterial` clearcoat car paint, bump/roughness maps, tire treads, fabric micro-bump, lit skyscrapers, scrolling lava, mowed striped turf, hex-glass energy dome, hex-panel soccar ball) + real-time `PMREMGenerator` procedural environment reflections (`studio`, `sunburst`, `neon`, `magma`, `rainbow`, `arena`).
 * **Audio Pipeline:** Zero-asset Web Audio API synthesizer (Menu + 4 Track themes + Final Lap speed-up + Star + Victory + engine + SFX)
 * **Canonical Web Build:** `npm.cmd run build` → `dist/` (GitHub Pages deploy target)
 * **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`)
@@ -57,14 +58,12 @@
 ---
 
 ## 4. VERIFICATION STATUS
-* **Git Safety Tag:** `checkpoint-last-green` updated after verified Iteration 2 PASS.
-* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, 812 KB classic IIFE `release/ShellshockGP.html`).
-* **Live Playtest Status:** **PASS** across all 4 live tracks + Main Menu + WebGL-disabled fallback in headless Chrome (`0` console errors on all 4 tracks):
-  * Fixed critical inverted `buildRibbon()` winding order (`a,c,b,b,c,d` → `a,b,c,b,d,c`) caught visually on Iteration 1.
-  * Enabled `emissiveMap: roadTex` on **Starlight Rainbow** so full holographic rainbow stripes glow against deep space.
-  * Brightened **Sunburst Circuit** daylight lighting, sky, and fog clarity.
-  * Moved `Logs` chip to `left: 138px` during racing (`body.is-racing`) to eliminate overlap with `LAP 1/3` HUD pill.
-  * Prevented turn chevron boards from spawning on the start/finish grandstand straightaway.
+* **Git Safety Tag:** `checkpoint-last-green` updated after verified PBR + Turbo Strike PASS.
+* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, 886 KB classic IIFE `release/ShellshockGP.html`).
+* **Live Playtest Status:** **PASS** across ALL 6 headless Chrome visual playtests (`0` console errors across every mode):
+  * `Main Menu` — clearcoat racing stripes, herringbone tire treads, chrome exhausts, gloved hands, studio reflections, `Turbo Strike` button.
+  * `Turbo Strike 2v2` (`?autostart=1&mode=ARENA&teamSize=2&bot=1&skipCountdown=1`) — striped turf pitch, translucent hex-glass walls/ceiling, goals + nets, floodlight towers, metallic hex-panel soccar ball + drop ring, golden boost orbs/pads, live AI play (`48 BOOST`, `2:59`), scoreboard & radial boost gauge.
+  * `Sunburst Circuit`, `Neon Skyline` (lit skyscraper windows + wet road speculars!), `Magma Caldera` (scrolling molten lava!), `Starlight Rainbow` (vibrant holographic rainbow + ringed planet!).
 
 ---
 

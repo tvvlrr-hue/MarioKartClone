@@ -27,7 +27,15 @@
 - **Arcade Kart Physics:** Rocket Start, Hop & 3-Tier Drift Mini-Turbos (Blue → Orange → Purple), Ramp Trick Boosts, Gliding, Coins (+top speed), Off-road traction, Weight bumps, Void drone rescue.
 - **Online Multiplayer:** Zero-setup **PeerJS WebRTC** rooms — click **Host Room** to generate a 4-character code and share it with up to 7 friends!
 - **Leaderboards & Ghost Replays:** Best times per map & CC class (`50cc / 100cc / 150cc / 200cc`), seeded Staff Ghost records, and Time Trial Ghost playback/recording.
-- **Synthesized Music & SFX:** Zero-asset Web Audio engine with unique music for the Main Menu, all 4 tracks (with **Final Lap speed-up!**), Hyper Star theme, Victory fanfare, continuous engine synth, and arcade SFX.
+- **NEW! ⚽ TURBO STRIKE (Rocket League-Style Soccar Arena):**
+  - Play **1v1 Duel**, **2v2 Doubles**, **3v3 Chaos**, or **Free Play Training** with your custom Garage kart & driver!
+  - Full stadium with mowed striped turf, beveled 45° corner walls, translucent hex-glass dome & ceiling, recessed Blue/Orange goals with nets, floodlight towers, and 18 Boost Orbs/Pads.
+  - **Mechanics:** Jump, Double-Jump, **Directional Dodge-Flips**, 0–100 **Rocket Boost & Aerial Flight**, Powerslide, metallic spinning soccar ball with ground drop ring, **Ball Cam / Car Cam (`C` / `Tab`)**, slow-mo goal explosions, 0:00 ball-touch rule, Golden Goal **Overtime (`+OT`)**, and smart Striker/Defender/Support AI!
+- **Procedural PBR Models, Textures & Real-Time Reflections:**
+  - Glossy clearcoat car paint (`MeshPhysicalMaterial`) with racing stripes, check, neon & royal liveries, `PMREMGenerator` environment reflections, sculpted beveled chassis (`ExtrudeGeometry`), flared chrome turbine exhausts, brake lights, ringed headlights, suspension wishbones, herringbone rubber tire treads, and fabric micro-bump driver suits.
+  - PBR road bump/roughness maps (wet specular patches on Neon Skyline), lit skyscraper window facades, scrolling molten lava, multi-tier varied trees, and glowing holographic Starlight Rainbow road.
+- **Dev & Diagnostic Tools:** `F1` Dev Sandbox · `F8` Bug-Snap + 5s Flight Recorder · `F9` / `` ` `` Live Diagnostic Log Console.
+- **Synthesized Music & SFX:** Zero-asset Web Audio engine with unique music for the Main Menu, all 4 tracks (with **Final Lap speed-up!**), Hyper Star theme, **Turbo Strike stadium anthem**, Victory fanfare, goal horns, ball thumps, engine synth, and arcade SFX.
 - **Settings & Full Controls:** Volume sliders, Mute toggle, Graphics Quality, Shadows, Particles, Dynamic Camera, Minimap/Speedometer toggles, customizable keybinds, and automatic **Gamepad** support.
 
 ---

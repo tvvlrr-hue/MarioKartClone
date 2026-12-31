@@ -1,4 +1,4 @@
-export type MusicTrackId = 'menu' | 'sunburst' | 'neon' | 'magma' | 'rainbow' | 'star' | 'victory';
+export type MusicTrackId = 'menu' | 'sunburst' | 'neon' | 'magma' | 'rainbow' | 'star' | 'victory' | 'arena';
 
 interface NoteStep {
   m?: number; // melody midi
@@ -293,6 +293,33 @@ const SONGS: Record<MusicTrackId, SongDef> = {
       { m: 79, h: true },
       { m: 84, b: 48, s: true, h: true },
       { m: 84, h: true },
+    ],
+  },
+  arena: {
+    bpm: 138,
+    melodyWave: 'sawtooth',
+    bassWave: 'sawtooth',
+    chordWave: 'triangle',
+    melodyGain: 0.08,
+    bassGain: 0.14,
+    chordGain: 0.06,
+    steps: [
+      { m: 72, b: 36, c: [48, 52, 55], k: true, h: true },
+      { m: 75, b: 36, h: true },
+      { m: 79, b: 48, s: true, h: true },
+      { m: 75, b: 36, h: true },
+      { m: 82, b: 39, k: true, h: true },
+      { m: 79, b: 39, h: true },
+      { m: 75, b: 51, s: true, h: true },
+      { m: 74, b: 39, h: true },
+      { m: 72, b: 34, c: [46, 50, 53], k: true, h: true },
+      { m: 74, b: 34, h: true },
+      { m: 77, b: 46, s: true, h: true },
+      { m: 74, b: 34, h: true },
+      { m: 79, b: 31, k: true, h: true },
+      { m: 77, b: 31, h: true },
+      { m: 74, b: 43, s: true, h: true },
+      { m: 71, b: 31, h: true },
     ],
   },
 };
@@ -711,5 +738,31 @@ export class AudioEngine {
 
   public playStall(): void {
     this.tone(140, 70, 0.35, 'sawtooth', 0.15);
+  }
+
+  public playBallHit(strength = 0.7): void {
+    const s = Math.max(0.2, Math.min(1.2, strength));
+    this.tone(180 * s + 90, 55, 0.16, 'triangle', 0.24 * s);
+    this.tone(360, 120, 0.08, 'sine', 0.14 * s);
+  }
+
+  public playGoalHorn(): void {
+    if (!this.ctx || !this.sfxGain) return;
+    // Celebratory stadium brass horn chord + crowd noise swell
+    this.tone(130.8, 130.8, 1.35, 'sawtooth', 0.14);
+    this.tone(164.8, 164.8, 1.35, 'sawtooth', 0.12);
+    this.tone(196.0, 196.0, 1.35, 'sawtooth', 0.13);
+    this.tone(261.6, 261.6, 1.25, 'triangle', 0.15);
+    this.playExplosion();
+  }
+
+  public playDodgeFlip(): void {
+    this.tone(260, 680, 0.18, 'triangle', 0.16);
+    this.tone(180, 90, 0.15, 'sawtooth', 0.08);
+  }
+
+  public playBoostPad(): void {
+    this.tone(520, 980, 0.14, 'triangle', 0.13);
+    setTimeout(() => this.tone(780, 1260, 0.12, 'sine', 0.11), 50);
   }
 }

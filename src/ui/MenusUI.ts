@@ -4,6 +4,7 @@ import { LeaderboardStore, formatTime } from '../storage/LeaderboardStore';
 import { ControlBindings, SettingsStore, formatKeyCode } from '../storage/SettingsStore';
 import { LobbyState } from '../net/MultiplayerManager';
 import { RaceResultSummary } from '../game/RaceEngine';
+import { ArenaDifficulty, ArenaMatchResult } from '../game/ArenaEngine';
 import { renderTrackPreviewCanvas } from './TrackPreview';
 
 export function buildMainMenuEl(opts: {
@@ -11,7 +12,7 @@ export function buildMainMenuEl(opts: {
   charName: string;
   skinName: string;
   kartName: string;
-  onMode: (mode: 'GP' | 'VS' | 'TT' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
+  onMode: (mode: 'GP' | 'VS' | 'TT' | 'ARENA' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
 }): HTMLDivElement {
   const el = document.createElement('div');
   el.className = 'menu-screen';
@@ -32,6 +33,7 @@ export function buildMainMenuEl(opts: {
     <div class="menu-panel">
       <button class="btn btn-primary menu-item" data-nav="GP"><span>🏆 Grand Prix</span><span>4 Races →</span></button>
       <button class="btn btn-cyan menu-item" data-nav="VS"><span>🏁 VS Race</span><span>Pick Map →</span></button>
+      <button class="btn menu-item" data-nav="ARENA" style="background:linear-gradient(135deg,#0369a1 0%,#ea580c 100%);border-color:rgba(255,255,255,0.5)"><span>⚽ Turbo Strike</span><span>Soccar →</span></button>
       <button class="btn menu-item" data-nav="TT"><span>⏱ Time Trial</span><span>Ghost Run →</span></button>
       <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online</span><span>Room Code →</span></button>
       <div class="menu-row">
@@ -554,5 +556,117 @@ export function buildResultsEl(opts: {
   el.querySelector('[data-act="retry"]')?.addEventListener('click', opts.onRetry);
   el.querySelector('[data-act="menu"]')?.addEventListener('click', opts.onMenu);
 
+  return el;
+}
+
+export function buildArenaSetupEl(opts: {
+  teamSize: 0 | 1 | 2 | 3;
+  matchSeconds: number;
+  difficulty: ArenaDifficulty;
+  onSelectSize: (sz: 0 | 1 | 2 | 3) => void;
+  onSelectLength: (sec: number) => void;
+  onSelectDifficulty: (d: ArenaDifficulty) => void;
+  onStart: () => void;
+  onBack: () => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+
+  const formats: Array<{ sz: 0 | 1 | 2 | 3; title: string; sub: string }> = [
+    { sz: 1, title: '1v1 Duel', sub: 'Pure mechanical showdown' },
+    { sz: 2, title: '2v2 Doubles', sub: 'Striker + Defender teamwork' },
+    { sz: 3, title: '3v3 Chaos', sub: 'Full stadium action!' },
+    { sz: 0, title: 'Free Play', sub: 'Infinite boost training' },
+  ];
+
+  el.innerHTML = `
+    <div class="screen-header">
+      <div>
+        <div class="screen-title">TURBO STRIKE — SOCCAR ARENA</div>
+        <div style="font-size:12px;color:var(--text-muted)">Rocket-powered kart soccer using your custom Garage ride!</div>
+      </div>
+      <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
+    </div>
+
+    <div class="track-grid" style="max-width:980px">
+      ${formats
+        .map(
+          (f) => `
+          <div class="card track-card ${opts.teamSize === f.sz ? 'selected' : ''}" data-sz="${f.sz}">
+            <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-gold)">${f.title}</div>
+            <div style="font-size:13px;color:var(--text-muted)">${f.sub}</div>
+          </div>`
+        )
+        .join('')}
+    </div>
+
+    <div class="card" style="margin-top:18px;max-width:980px;display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:space-between">
+      <div style="display:flex;gap:8px;align-items:center">
+        <strong style="font-size:12px;color:var(--accent-cyan);text-transform:uppercase">Length:</strong>
+        ${[120, 180, 300]
+          .map((sec) => `<button class="btn btn-sm ${opts.matchSeconds === sec ? 'btn-gold' : ''}" data-len="${sec}">${sec / 60}:00</button>`)
+          .join('')}
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <strong style="font-size:12px;color:var(--accent-cyan);text-transform:uppercase">AI:</strong>
+        ${(['rookie', 'pro', 'allstar'] as ArenaDifficulty[])
+          .map((d) => `<button class="btn btn-sm ${opts.difficulty === d ? 'btn-cyan' : ''}" data-diff="${d}">${d.toUpperCase()}</button>`)
+          .join('')}
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:14px;max-width:980px;font-size:13px;color:#cbd5e1">
+      <strong>Controls:</strong> <code>WASD / Arrows</code> Drive &amp; Air Pitch · <code>SPACE</code> Jump / Double-Jump / Directional Flip · <code>E / Right-Click</code> Rocket Boost · <code>SHIFT</code> Powerslide · <code>C / Tab</code> Toggle Ball Cam
+    </div>
+
+    <div style="margin-top:auto;padding-top:18px;display:flex;justify-content:flex-end">
+      <button class="btn btn-primary" style="font-size:20px;padding:14px 42px" data-act="start">Kick Off! ⚽</button>
+    </div>
+  `;
+
+  el.querySelectorAll('[data-sz]').forEach((c) =>
+    c.addEventListener('click', () => opts.onSelectSize(Number((c as HTMLElement).dataset.sz) as 0 | 1 | 2 | 3))
+  );
+  el.querySelectorAll('[data-len]').forEach((b) =>
+    b.addEventListener('click', () => opts.onSelectLength(Number((b as HTMLElement).dataset.len)))
+  );
+  el.querySelectorAll('[data-diff]').forEach((b) =>
+    b.addEventListener('click', () => opts.onSelectDifficulty((b as HTMLElement).dataset.diff as ArenaDifficulty))
+  );
+  el.querySelector('[data-act="start"]')!.addEventListener('click', opts.onStart);
+  el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
+
+  return el;
+}
+
+export function buildArenaResultsEl(opts: {
+  result: ArenaMatchResult;
+  onRematch: () => void;
+  onMenu: () => void;
+}): HTMLDivElement {
+  const el = document.createElement('div');
+  el.className = 'screen-overlay';
+  const r = opts.result;
+  el.innerHTML = `
+    <div style="max-width:560px;margin:auto;text-align:center" class="card">
+      <div class="screen-title" style="font-size:44px;margin-bottom:8px">${r.won ? '🏆 VICTORY!' : 'MATCH OVER'}</div>
+      <div style="font-size:14px;color:var(--text-muted);margin-bottom:18px">${r.overtime ? 'Decided in Golden Goal Overtime!' : 'Final Score'}</div>
+      <div style="display:flex;justify-content:center;gap:28px;align-items:center;margin-bottom:22px">
+        <div><div style="font-size:12px;color:#38bdf8;font-weight:800">BLUE</div><div style="font-family:var(--font-display);font-size:64px;color:#38bdf8">${r.blueScore}</div></div>
+        <div style="font-size:32px;color:var(--text-muted)">—</div>
+        <div><div style="font-size:12px;color:#fb923c;font-weight:800">ORANGE</div><div style="font-family:var(--font-display);font-size:64px;color:#fb923c">${r.orangeScore}</div></div>
+      </div>
+      <div style="display:flex;justify-content:center;gap:20px;margin-bottom:24px;font-size:14px">
+        <span>Goals: <strong style="color:var(--accent-gold)">${r.playerGoals}</strong></span>
+        <span>Shots: <strong style="color:var(--accent-gold)">${r.playerShots}</strong></span>
+      </div>
+      <div style="display:flex;justify-content:center;gap:12px">
+        <button class="btn btn-primary" data-act="rematch">Rematch ⚽</button>
+        <button class="btn" data-act="menu">Main Menu</button>
+      </div>
+    </div>
+  `;
+  el.querySelector('[data-act="rematch"]')!.addEventListener('click', opts.onRematch);
+  el.querySelector('[data-act="menu"]')!.addEventListener('click', opts.onMenu);
   return el;
 }

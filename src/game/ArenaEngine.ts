@@ -1,0 +1,1055 @@
+import * as THREE from 'three';
+import { Loadout, buildAIRivalLoadouts, getCharacter } from '../data/roster';
+import { AudioEngine } from '../audio/AudioEngine';
+import { logger } from '../debug/Logger';
+import { bugSnap } from '../debug/BugSnap';
+import { SettingsStore } from '../storage/SettingsStore';
+import {
+  ARENA_HALF_L,
+  ARENA_HALF_W,
+  ARENA_HEIGHT,
+  BALL_RADIUS,
+  BuiltArena,
+  CORNER_BEVEL,
+  GOAL_DEPTH,
+  GOAL_H,
+  GOAL_HALF_W,
+  buildArenaScene,
+} from '../rendering/ArenaBuilder';
+import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
+import { ParticleSystem } from '../rendering/ParticleSystem';
+import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
+import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
+
+export type ArenaDifficulty = 'rookie' | 'pro' | 'allstar';
+export type ArenaTeam = 'blue' | 'orange';
+
+export interface ArenaConfig {
+  teamSize: 0 | 1 | 2 | 3; // 0 = Free Play
+  matchSeconds: number;
+  difficulty: ArenaDifficulty;
+  localLoadout: Loadout;
+  localName: string;
+  botMode?: boolean;
+  skipCountdown?: boolean;
+  onHUDUpdate?: (hud: ArenaHUDState) => void;
+  onMatchEnd?: (result: ArenaMatchResult) => void;
+  onFatalError?: (msg: string) => void;
+}
+
+export interface ArenaMatchResult {
+  blueScore: number;
+  orangeScore: number;
+  playerGoals: number;
+  playerShots: number;
+  playerSaves: number;
+  overtime: boolean;
+  won: boolean;
+}
+
+export interface ArenaHUDState {
+  blueScore: number;
+  orangeScore: number;
+  timeRemainingSec: number;
+  overtime: boolean;
+  boost: number;
+  ballCam: boolean;
+  countdownLabel: string;
+  goalBanner: string;
+  goalColor: string;
+  goalSub: string;
+  speedKmh: number;
+  paused: boolean;
+  freePlay: boolean;
+}
+
+interface ArenaCar {
+  id: string;
+  name: string;
+  team: ArenaTeam;
+  isLocal: boolean;
+  isAI: boolean;
+  loadout: Loadout;
+  mesh: BuiltKart;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  grounded: boolean;
+  jumpsLeft: number;
+  airTime: number;
+  flipTimer: number;
+  flipAxisX: number;
+  flipAxisZ: number;
+  boost: number; // 0..100
+  boosting: boolean;
+  powersliding: boolean;
+  wheelSpin: number;
+  visualSteer: number;
+  goals: number;
+  shots: number;
+  saves: number;
+}
+
+interface ArenaInputState {
+  throttle: number;
+  brake: number;
+  steer: number; // +1 left, -1 right
+  jumpJust: boolean;
+  boostHeld: boolean;
+  powerslide: boolean;
+}
+
+const BLUE_HEX = 0x38bdf8;
+const ORANGE_HEX = 0xfb923c;
+const FIXED_DT = 1 / 60;
+
+export class ArenaEngine {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private arena: BuiltArena;
+  private particles: ParticleSystem;
+  private audio: AudioEngine;
+  private settings: SettingsStore;
+  private config: ArenaConfig;
+
+  private cars: ArenaCar[] = [];
+  private ballPos = new THREE.Vector3(0, BALL_RADIUS, 0);
+  private ballVel = new THREE.Vector3();
+  private ballLastTeam: ArenaTeam | null = null;
+  private ballLastTouchedBy = '';
+
+  private blueScore = 0;
+  private orangeScore = 0;
+  private timeRemaining: number;
+  private overtime = false;
+  private zeroSecondLive = false;
+  private countdownTimer = 3.2;
+  private lastCountdownStage = 4;
+  private goalPauseTimer = 0;
+  private goalBanner = '';
+  private goalColor = '#38bdf8';
+  private goalSub = '';
+  private matchEnded = false;
+  private paused = false;
+  private ballCam = true;
+  private botMode = false;
+
+  private keys = new Set<string>();
+  private jumpQueued = false;
+  private rmbBoost = false;
+
+  private running = false;
+  private rafId: number | null = null;
+  private lastFrameTime = 0;
+  private simAccumulator = 0;
+  private elapsedClock = 0;
+  private camPos = new THREE.Vector3();
+  private camLook = new THREE.Vector3();
+  private camInitialized = false;
+  private camTrauma = 0;
+  private totalDistance = 0;
+
+  constructor(
+    container: HTMLElement,
+    audio: AudioEngine,
+    settings: SettingsStore,
+    config: ArenaConfig
+  ) {
+    this.container = container;
+    this.audio = audio;
+    this.settings = settings;
+    this.config = config;
+    this.timeRemaining = config.matchSeconds;
+    this.botMode = Boolean(config.botMode);
+
+    const s = settings.get();
+    const glRes = createSafeWebGLRenderer({
+      antialias: s.graphicsQuality !== 'low',
+      alpha: false,
+      label: 'TurboStrikeArena',
+    });
+    if (!glRes.renderer) {
+      const msg = glRes.error ?? 'WebGL unavailable for Turbo Strike Arena';
+      config.onFatalError?.(msg);
+      throw new Error(msg);
+    }
+    this.renderer = glRes.renderer;
+    this.renderer.setPixelRatio(
+      s.graphicsQuality === 'low' ? 1 : s.graphicsQuality === 'medium' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1)
+    );
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.shadowMap.enabled = s.shadows && s.graphicsQuality !== 'low';
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2('#0b132b', 0.0014);
+    applyProceduralEnvironment(this.renderer, this.scene, 'arena');
+
+    this.camera = new THREE.PerspectiveCamera(
+      64,
+      (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
+      0.2,
+      700
+    );
+
+    // Bright stadium lighting
+    this.scene.add(new THREE.HemisphereLight(0xdbeafe, 0x166534, 1.3));
+    const key = new THREE.DirectionalLight(0xfffbeb, 2.0);
+    key.position.set(50, 95, 40);
+    if (this.renderer.shadowMap.enabled) {
+      key.castShadow = true;
+      key.shadow.mapSize.set(1024, 1024);
+      const d = 95;
+      key.shadow.camera.left = -d;
+      key.shadow.camera.right = d;
+      key.shadow.camera.top = d;
+      key.shadow.camera.bottom = -d;
+    }
+    this.scene.add(key);
+
+    const blueLight = new THREE.PointLight(0x38bdf8, 40, 120);
+    blueLight.position.set(0, 18, -ARENA_HALF_L + 10);
+    const orangeLight = new THREE.PointLight(0xfb923c, 40, 120);
+    orangeLight.position.set(0, 18, ARENA_HALF_L - 10);
+    this.scene.add(blueLight, orangeLight);
+
+    this.arena = buildArenaScene();
+    this.scene.add(this.arena.group);
+
+    this.particles = new ParticleSystem(360);
+    this.particles.setEnabled(s.particles);
+    this.scene.add(this.particles.mesh);
+
+    this.spawnTeams();
+    this.resetKickoff(true);
+
+    if (config.skipCountdown) {
+      this.countdownTimer = 0;
+      this.lastCountdownStage = 0;
+    }
+
+    bugSnap.resetRaceMetrics('turbo_strike_arena', `ARENA_${config.teamSize}v${config.teamSize}`, 150, this.botMode);
+    bugSnap.setStateProvider(() => ({
+      screen: 'arena',
+      trackId: 'turbo_strike_arena',
+      mode: 'ARENA',
+      cc: 150,
+      botMode: this.botMode,
+      canvas: this.renderer.domElement,
+    }));
+
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('resize', this.onResize);
+
+    this.audio.playMusic('arena', false);
+    this.audio.startEngine();
+    logger.info('ARENA', `Turbo Strike started (${config.teamSize === 0 ? 'Free Play' : `${config.teamSize}v${config.teamSize}`}, ${config.matchSeconds}s, ${config.difficulty})`);
+  }
+
+  private spawnTeams(): void {
+    const rivalPool = buildAIRivalLoadouts(this.config.localLoadout, 7);
+    let rIdx = 0;
+
+    const addCar = (id: string, name: string, team: ArenaTeam, isLocal: boolean, isAI: boolean, loadout: Loadout) => {
+      const mesh = buildKartMesh(loadout);
+      mesh.setTeamRingColor(team === 'blue' ? BLUE_HEX : ORANGE_HEX);
+      this.scene.add(mesh.root);
+      this.cars.push({
+        id,
+        name,
+        team,
+        isLocal,
+        isAI,
+        loadout,
+        mesh,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        yaw: team === 'blue' ? 0 : Math.PI,
+        pitch: 0,
+        roll: 0,
+        grounded: true,
+        jumpsLeft: 2,
+        airTime: 0,
+        flipTimer: 0,
+        flipAxisX: 0,
+        flipAxisZ: 0,
+        boost: this.config.teamSize === 0 ? 100 : 33,
+        boosting: false,
+        powersliding: false,
+        wheelSpin: 0,
+        visualSteer: 0,
+        goals: 0,
+        shots: 0,
+        saves: 0,
+      });
+    };
+
+    // Local player always on Blue team
+    addCar('local', this.config.localName, 'blue', true, false, this.config.localLoadout);
+
+    if (this.config.teamSize > 0) {
+      // Extra Blue teammates
+      for (let i = 1; i < this.config.teamSize; i++) {
+        const ld = rivalPool[rIdx++];
+        addCar(`blue_${i}`, getCharacter(ld.characterId).name, 'blue', false, true, ld);
+      }
+      // Orange opponents
+      for (let i = 0; i < this.config.teamSize; i++) {
+        const ld = rivalPool[rIdx++];
+        addCar(`orange_${i}`, getCharacter(ld.characterId).name, 'orange', false, true, ld);
+      }
+    }
+  }
+
+  private resetKickoff(initial = false): void {
+    this.ballPos.set(0, BALL_RADIUS, 0);
+    this.ballVel.set(0, 0, 0);
+    this.ballLastTeam = null;
+    this.ballLastTouchedBy = '';
+    this.arena.setBallTeamColor(0xffffff);
+
+    const blueSlots: Array<[number, number, number]> = [
+      [0, -48, 0],
+      [-22, -38, 0.25],
+      [22, -38, -0.25],
+    ];
+    const orangeSlots: Array<[number, number, number]> = [
+      [0, 48, Math.PI],
+      [22, 38, Math.PI + 0.25],
+      [-22, 38, Math.PI - 0.25],
+    ];
+
+    let bIdx = 0;
+    let oIdx = 0;
+    for (const c of this.cars) {
+      const slot = c.team === 'blue' ? blueSlots[bIdx++ % 3] : orangeSlots[oIdx++ % 3];
+      c.pos.set(slot[0], 0.1, slot[1]);
+      c.vel.set(0, 0, 0);
+      c.yaw = slot[2];
+      c.pitch = 0;
+      c.roll = 0;
+      c.grounded = true;
+      c.jumpsLeft = 2;
+      c.airTime = 0;
+      c.flipTimer = 0;
+      c.boost = this.config.teamSize === 0 ? 100 : 33;
+      c.boosting = false;
+    }
+
+    if (!initial) {
+      this.countdownTimer = 2.6;
+      this.lastCountdownStage = 3;
+      for (const pad of this.arena.boostPads) {
+        pad.active = true;
+        pad.respawnTimer = 0;
+      }
+    }
+  }
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+    if (['Space', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      e.preventDefault();
+    }
+    if (e.code === 'Space' && !this.keys.has('Space')) {
+      this.jumpQueued = true;
+    }
+    if ((e.code === 'KeyC' || e.code === 'Tab') && !this.keys.has(e.code)) {
+      this.ballCam = !this.ballCam;
+      this.audio.playUI('click');
+    }
+    if ((e.code === 'Escape' || e.code === 'KeyP') && !this.keys.has(e.code)) {
+      this.togglePause();
+    }
+    this.keys.add(e.code);
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private onMouseDown = (e: MouseEvent) => {
+    if (e.button === 2) this.rmbBoost = true;
+  };
+  private onMouseUp = (e: MouseEvent) => {
+    if (e.button === 2) this.rmbBoost = false;
+  };
+  private onContextMenu = (e: MouseEvent) => {
+    e.preventDefault();
+  };
+
+  private onResize = () => {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  public togglePause(): void {
+    if (this.matchEnded) return;
+    this.paused = !this.paused;
+  }
+  public setPaused(p: boolean): void {
+    this.paused = p;
+  }
+  public toggleBotMode(): boolean {
+    this.botMode = !this.botMode;
+    bugSnap.telemetry.botMode = this.botMode;
+    return this.botMode;
+  }
+
+  public start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.lastFrameTime = performance.now();
+    this.loop(this.lastFrameTime);
+  }
+
+  private loop = (now: number) => {
+    if (!this.running) return;
+    try {
+      const rawDt = (now - this.lastFrameTime) / 1000;
+      this.lastFrameTime = now;
+      const frameDt = Math.min(0.08, Math.max(0.001, rawDt));
+
+      if (!this.paused) {
+        const timeScale = this.goalPauseTimer > 0 ? 0.35 : 1.0;
+        this.simAccumulator += frameDt * timeScale;
+        let steps = 0;
+        while (this.simAccumulator >= FIXED_DT && steps < 4) {
+          this.elapsedClock += FIXED_DT;
+          this.stepSim(FIXED_DT);
+          this.simAccumulator -= FIXED_DT;
+          steps++;
+        }
+        if (steps === 4) this.simAccumulator = 0;
+      } else {
+        this.audio.updateEngine(0, false, false, true);
+      }
+
+      const local = this.cars.find((c) => c.isLocal)!;
+      bugSnap.recordFrame({
+        dtMs: frameDt * 1000,
+        screen: 'arena',
+        x: local.pos.x,
+        y: local.pos.y,
+        z: local.pos.z,
+        yaw: local.yaw,
+        speed: local.vel.length(),
+        lap: 1,
+        s: 0,
+        rank: 1,
+        surface: local.grounded ? 'turf' : 'air',
+        driftTier: 0,
+        gliding: false,
+        distanceTraveled: this.totalDistance,
+        coins: Math.round(local.boost),
+      });
+
+      this.updateCamera(frameDt);
+      this.renderer.render(this.scene, this.camera);
+      this.emitHUD();
+
+      this.rafId = requestAnimationFrame(this.loop);
+    } catch (err) {
+      this.running = false;
+      logger.error('ARENA', 'Turbo Strike render loop crashed', err);
+      this.config.onFatalError?.(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  private pollLocalInput(): ArenaInputState {
+    const k = this.keys;
+    const throttle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
+    const brake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
+    const steer = (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0);
+    const boostHeld = this.rmbBoost || k.has('KeyE') || k.has('KeyX') || k.has('Enter');
+    const powerslide = k.has('ShiftLeft') || k.has('ShiftRight');
+    const jumpJust = this.jumpQueued;
+    this.jumpQueued = false;
+    return { throttle, brake, steer, jumpJust, boostHeld, powerslide };
+  }
+
+  private computeAIInput(car: ArenaCar): ArenaInputState {
+    if (this.countdownTimer > 0) {
+      return { throttle: 0, brake: 0, steer: 0, jumpJust: false, boostHeld: false, powerslide: false };
+    }
+
+    const oppGoalZ = car.team === 'blue' ? ARENA_HALF_L : -ARENA_HALF_L;
+    const ownGoalZ = -oppGoalZ;
+    const skillMult = this.config.difficulty === 'allstar' ? 1.05 : this.config.difficulty === 'pro' ? 0.92 : 0.78;
+
+    // Multi-role assignment among teammates
+    const mates = this.cars.filter((c) => c.team === car.team);
+    const sortedByDist = [...mates].sort(
+      (a, b) => a.pos.distanceToSquared(this.ballPos) - b.pos.distanceToSquared(this.ballPos)
+    );
+    const roleIdx = sortedByDist.findIndex((c) => c.id === car.id);
+
+    let target = new THREE.Vector3();
+    if (roleIdx === 0) {
+      // STRIKER: approach behind the ball aligned toward opponent's goal!
+      const dirToGoal = new THREE.Vector3(0 - this.ballPos.x, 0, oppGoalZ - this.ballPos.z).normalize();
+      target.copy(this.ballPos).addScaledVector(dirToGoal, -6.5);
+      // Once lined up behind, drive straight through the ball!
+      if (car.pos.distanceTo(this.ballPos) < 12) target.copy(this.ballPos);
+    } else if (roleIdx === 1) {
+      // DEFENDER: stay between ball & own goal
+      target.set(this.ballPos.x * 0.45, 0, (this.ballPos.z + ownGoalZ) * 0.5);
+    } else {
+      // SUPPORT: hover midfield slightly behind striker
+      target.set(this.ballPos.x * 0.65, 0, this.ballPos.z - Math.sign(oppGoalZ) * 24);
+    }
+
+    const dx = target.x - car.pos.x;
+    const dz = target.z - car.pos.z;
+    const desiredYaw = Math.atan2(dx, dz);
+    let diff = desiredYaw - car.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+
+    const steer = Math.max(-1, Math.min(1, diff * 2.6));
+    const closeToBall = car.pos.distanceTo(this.ballPos) < 11.5 && Math.abs(diff) < 0.45;
+    const boostHeld = car.boost > 10 && (Math.abs(diff) < 0.35 && car.pos.distanceTo(target) > 16);
+    const jumpJust = closeToBall && this.ballPos.y > 4.2 && this.ballPos.y < 14 && car.grounded;
+
+    return {
+      throttle: skillMult,
+      brake: 0,
+      steer,
+      jumpJust,
+      boostHeld,
+      powerslide: Math.abs(diff) > 1.0,
+    };
+  }
+
+  private stepSim(dt: number): void {
+    if (this.camTrauma > 0) this.camTrauma = Math.max(0, this.camTrauma - dt * 1.8);
+
+    // Goal slow-mo celebration reset
+    if (this.goalPauseTimer > 0) {
+      this.goalPauseTimer -= dt / 0.35; // real-time decay
+      this.particles.update(dt);
+      this.arena.update(this.elapsedClock, dt);
+      if (this.goalPauseTimer <= 0) {
+        this.goalPauseTimer = 0;
+        this.goalBanner = '';
+        this.goalSub = '';
+        if (this.overtime) {
+          this.finishMatch();
+          return;
+        }
+        this.resetKickoff(false);
+      }
+      return;
+    }
+
+    // Countdown
+    if (this.countdownTimer > 0) {
+      this.countdownTimer -= dt;
+      const st = this.countdownTimer > 2.2 ? 3 : this.countdownTimer > 1.2 ? 2 : this.countdownTimer > 0.2 ? 1 : 0;
+      if (st < this.lastCountdownStage) {
+        this.lastCountdownStage = st;
+        this.audio.playCountdown(st as 3 | 2 | 1 | 0);
+      }
+      if (this.countdownTimer < 0) this.countdownTimer = 0;
+      this.syncMeshes(dt);
+      return;
+    }
+
+    // Match Clock (true Rocket League 0:00 rule + Golden Goal Overtime!)
+    if (this.config.teamSize > 0 && !this.matchEnded) {
+      if (this.overtime) {
+        this.timeRemaining += dt;
+      } else if (this.timeRemaining > 0) {
+        this.timeRemaining = Math.max(0, this.timeRemaining - dt);
+        if (this.timeRemaining === 0) {
+          this.zeroSecondLive = true;
+        }
+      }
+    }
+
+    // Step Cars
+    for (const car of this.cars) {
+      const inp = car.isLocal && !this.botMode ? this.pollLocalInput() : this.computeAIInput(car);
+      this.stepCar(car, inp, dt);
+    }
+
+    // Car-to-Car bump collisions
+    for (let i = 0; i < this.cars.length; i++) {
+      for (let j = i + 1; j < this.cars.length; j++) {
+        const a = this.cars[i];
+        const b = this.cars[j];
+        const dVec = new THREE.Vector3().subVectors(b.pos, a.pos);
+        if (dVec.lengthSq() < 10.5 && dVec.lengthSq() > 0.001) {
+          const dist = dVec.length();
+          const n = dVec.divideScalar(dist);
+          const push = (3.25 - dist) * 0.5;
+          a.pos.addScaledVector(n, -push);
+          b.pos.addScaledVector(n, push);
+          const relV = b.vel.clone().sub(a.vel).dot(n);
+          if (relV < 0) {
+            a.vel.addScaledVector(n, relV * 0.7);
+            b.vel.addScaledVector(n, -relV * 0.7);
+          }
+        }
+      }
+    }
+
+    // Step Ball Physics
+    this.stepBall(dt);
+
+    // Sync world pickups & visuals
+    this.arena.update(this.elapsedClock, dt);
+    this.particles.update(dt);
+    this.syncMeshes(dt);
+
+    const local = this.cars.find((c) => c.isLocal)!;
+    this.audio.updateEngine(local.vel.length() / 56, local.boosting, local.powersliding, false);
+  }
+
+  private stepCar(car: ArenaCar, inp: ArenaInputState, dt: number): void {
+    const fx = Math.sin(car.yaw);
+    const fz = Math.cos(car.yaw);
+    const fwd = new THREE.Vector3(fx, 0, fz);
+
+    // Boost consumption & supersonic thrust
+    const canBoost = inp.boostHeld && (this.config.teamSize === 0 || car.boost > 0);
+    car.boosting = canBoost;
+    if (canBoost) {
+      if (this.config.teamSize > 0) car.boost = Math.max(0, car.boost - 32 * dt);
+      const thrustDir = new THREE.Vector3(
+        fx * Math.cos(car.pitch),
+        -Math.sin(car.pitch),
+        fz * Math.cos(car.pitch)
+      ).normalize();
+      car.vel.addScaledVector(thrustDir, (car.grounded ? 52 : 44) * dt);
+      if (Math.random() < 0.7) {
+        const tail = car.pos.clone().addScaledVector(fwd, -1.9);
+        tail.y += 0.8;
+        this.particles.spawn({ pos: tail, color: 0xffaa00, size: 0.72, maxAge: 0.24, gravity: 0 });
+      }
+    }
+
+    // Steering & powerslide
+    car.powersliding = inp.powerslide && car.grounded;
+    const horizSpeed = Math.hypot(car.vel.x, car.vel.z);
+    const forwardDot = car.vel.x * fx + car.vel.z * fz;
+    const revSign = forwardDot < -1 ? -1 : 1;
+    const turnRate = (car.powersliding ? 3.4 : 2.35) * (car.grounded ? Math.min(1, horizSpeed / 8 + 0.25) : 0.75);
+    car.yaw += inp.steer * turnRate * revSign * dt;
+
+    if (car.grounded) {
+      // Acceleration / brake
+      if (inp.throttle > 0.05) {
+        car.vel.addScaledVector(fwd, 48 * inp.throttle * dt);
+      } else if (inp.brake > 0.05) {
+        car.vel.addScaledVector(fwd, -42 * inp.brake * dt);
+      }
+
+      // Lateral tire grip (tight normally, loose while powersliding!)
+      const rx = Math.cos(car.yaw);
+      const rz = -Math.sin(car.yaw);
+      const latVel = car.vel.x * rx + car.vel.z * rz;
+      const grip = car.powersliding ? 2.5 : 10.5;
+      car.vel.x -= rx * latVel * Math.min(1, grip * dt);
+      car.vel.z -= rz * latVel * Math.min(1, grip * dt);
+      car.vel.multiplyScalar(Math.pow(0.92, dt * 10));
+      car.pitch += (0 - car.pitch) * Math.min(1, dt * 10);
+      car.roll += (inp.steer * 0.08 - car.roll) * Math.min(1, dt * 10);
+    } else {
+      // Airborne attitude control for aerials!
+      car.pitch = Math.max(-1.05, Math.min(1.05, car.pitch + (inp.throttle - inp.brake) * 2.4 * dt));
+      car.roll += (inp.steer * 0.25 - car.roll) * Math.min(1, dt * 6);
+      car.airTime += dt;
+    }
+
+    // Clamp max speed (normal 44, boosting supersonic 68)
+    const maxSpd = car.boosting ? 68 : 48;
+    if (car.vel.length() > maxSpd) {
+      car.vel.setLength(maxSpd);
+    }
+
+    // Jump & Double-Jump / Directional Dodge-Flip!
+    if (inp.jumpJust) {
+      if (car.grounded) {
+        car.vel.y = 18.5;
+        car.grounded = false;
+        car.jumpsLeft = 1;
+        car.airTime = 0;
+        if (car.isLocal) this.audio.playHop();
+      } else if (car.jumpsLeft > 0 && car.airTime < 1.45) {
+        car.jumpsLeft = 0;
+        const hasDir = Math.abs(inp.throttle - inp.brake) > 0.1 || Math.abs(inp.steer) > 0.1;
+        if (hasDir) {
+          // Power dodge-flip burst!
+          const right = new THREE.Vector3(Math.cos(car.yaw), 0, -Math.sin(car.yaw));
+          const flipDir = new THREE.Vector3()
+            .addScaledVector(fwd, inp.throttle - inp.brake)
+            .addScaledVector(right, inp.steer);
+          if (flipDir.lengthSq() > 0.01) {
+            flipDir.normalize();
+            car.vel.addScaledVector(flipDir, 28);
+            car.vel.y = Math.max(car.vel.y, 4.5);
+            car.flipTimer = 0.42;
+            car.flipAxisX = inp.throttle - inp.brake;
+            car.flipAxisZ = -inp.steer;
+            if (car.isLocal) {
+              this.audio.playDodgeFlip();
+              this.camTrauma = Math.min(1, this.camTrauma + 0.24);
+            }
+          }
+        } else {
+          // Vertical double jump
+          car.vel.y = Math.max(car.vel.y, 0) + 15.5;
+          if (car.isLocal) this.audio.playHop();
+        }
+      }
+    }
+
+    if (car.flipTimer > 0) car.flipTimer = Math.max(0, car.flipTimer - dt);
+
+    // Gravity & integrate position
+    car.vel.y -= 32 * dt;
+    car.pos.addScaledVector(car.vel, dt);
+    if (car.isLocal) this.totalDistance += car.vel.length() * dt;
+
+    // Ground & wall bounds
+    if (car.pos.y <= 0.1) {
+      car.pos.y = 0.1;
+      if (car.vel.y < 0) car.vel.y = 0;
+      car.grounded = true;
+      car.jumpsLeft = 2;
+      car.airTime = 0;
+    } else if (car.pos.y > ARENA_HEIGHT - 2) {
+      car.pos.y = ARENA_HEIGHT - 2;
+      if (car.vel.y > 0) car.vel.y *= -0.3;
+    }
+
+    // Clamp inside walls (allow driving into goals!)
+    const inGoalX = Math.abs(car.pos.x) < GOAL_HALF_W - 1.5 && car.pos.y < GOAL_H - 1.5;
+    const maxZ = inGoalX ? ARENA_HALF_L + GOAL_DEPTH - 2.2 : ARENA_HALF_L - 2.2;
+    if (Math.abs(car.pos.x) > ARENA_HALF_W - 2.2) {
+      car.pos.x = Math.sign(car.pos.x) * (ARENA_HALF_W - 2.2);
+      car.vel.x *= -0.35;
+    }
+    if (Math.abs(car.pos.z) > maxZ) {
+      car.pos.z = Math.sign(car.pos.z) * maxZ;
+      car.vel.z *= -0.35;
+    }
+
+    // Collect boost orbs & pads
+    for (const pad of this.arena.boostPads) {
+      if (!pad.active) continue;
+      const rad = pad.isFull ? 4.2 : 2.8;
+      if (car.pos.distanceToSquared(pad.pos) < rad * rad) {
+        pad.active = false;
+        pad.respawnTimer = pad.isFull ? 10.0 : 4.0;
+        const amt = pad.isFull ? 100 : 15;
+        car.boost = Math.min(100, car.boost + amt);
+        this.particles.burst(pad.pos, 0xfbbf24, pad.isFull ? 12 : 5, 8, 0.7);
+        if (car.isLocal) this.audio.playBoostPad();
+      }
+    }
+
+    car.visualSteer += (inp.steer * 0.45 - car.visualSteer) * Math.min(1, dt * 14);
+    car.wheelSpin = horizSpeed * dt * 2.2;
+  }
+
+  private stepBall(dt: number): void {
+    this.ballVel.y -= 23.5 * dt;
+    this.ballVel.multiplyScalar(Math.pow(0.96, dt * 10));
+    this.ballPos.addScaledVector(this.ballVel, dt);
+
+    // Roll rotation quaternion
+    const rollAxis = new THREE.Vector3(this.ballVel.z, 0, -this.ballVel.x);
+    if (rollAxis.lengthSq() > 0.01) {
+      const ang = (rollAxis.length() * dt) / BALL_RADIUS;
+      rollAxis.normalize();
+      this.arena.ballMesh.rotateOnWorldAxis(rollAxis, ang);
+    }
+
+    // Floor bounce (checks true Rocket League 0:00 rule!)
+    if (this.ballPos.y < BALL_RADIUS) {
+      this.ballPos.y = BALL_RADIUS;
+      if (this.ballVel.y < -2.5) {
+        this.ballVel.y *= -0.68;
+      } else {
+        this.ballVel.y = 0;
+      }
+      this.ballVel.x *= 0.985;
+      this.ballVel.z *= 0.985;
+      if (this.zeroSecondLive) {
+        this.resolveZeroSecond();
+        return;
+      }
+    }
+    // Ceiling bounce
+    if (this.ballPos.y > ARENA_HEIGHT - BALL_RADIUS) {
+      this.ballPos.y = ARENA_HEIGHT - BALL_RADIUS;
+      this.ballVel.y *= -0.72;
+    }
+
+    // 45° beveled corner wall bounces
+    const cornerSum = Math.abs(this.ballPos.x) + Math.abs(this.ballPos.z);
+    const maxCorner = ARENA_HALF_W + ARENA_HALF_L - CORNER_BEVEL - BALL_RADIUS * 1.4;
+    if (cornerSum > maxCorner) {
+      const sx = Math.sign(this.ballPos.x) || 1;
+      const sz = Math.sign(this.ballPos.z) || 1;
+      const nx = -sx * Math.SQRT1_2;
+      const nz = -sz * Math.SQRT1_2;
+      const pen = (cornerSum - maxCorner) * Math.SQRT1_2;
+      this.ballPos.x += nx * pen;
+      this.ballPos.z += nz * pen;
+      const vn = this.ballVel.x * nx + this.ballVel.z * nz;
+      if (vn < 0) {
+        this.ballVel.x -= 1.78 * vn * nx;
+        this.ballVel.z -= 1.78 * vn * nz;
+        this.audio.playBallHit(Math.min(1, Math.abs(vn) / 35));
+      }
+    }
+
+    // Side walls
+    if (Math.abs(this.ballPos.x) > ARENA_HALF_W - BALL_RADIUS) {
+      this.ballPos.x = Math.sign(this.ballPos.x) * (ARENA_HALF_W - BALL_RADIUS);
+      this.ballVel.x *= -0.78;
+      this.audio.playBallHit(Math.min(1, Math.abs(this.ballVel.x) / 35));
+    }
+
+    // End walls & GOAL DETECTION!
+    const inGoalFrame = Math.abs(this.ballPos.x) < GOAL_HALF_W - BALL_RADIUS * 0.45 && this.ballPos.y < GOAL_H - BALL_RADIUS * 0.45;
+    if (!inGoalFrame) {
+      if (Math.abs(this.ballPos.z) > ARENA_HALF_L - BALL_RADIUS) {
+        this.ballPos.z = Math.sign(this.ballPos.z) * (ARENA_HALF_L - BALL_RADIUS);
+        this.ballVel.z *= -0.78;
+        this.audio.playBallHit(Math.min(1, Math.abs(this.ballVel.z) / 35));
+      }
+    } else if (Math.abs(this.ballPos.z) > ARENA_HALF_L + BALL_RADIUS * 0.65) {
+      // GOAL SCORED!
+      const scoringTeam: ArenaTeam = this.ballPos.z > 0 ? 'blue' : 'orange';
+      this.onGoalScored(scoringTeam);
+      return;
+    }
+
+    // Kart-to-Ball punchy elastic hit detection!
+    const hitRadius = BALL_RADIUS + 2.35;
+    for (const car of this.cars) {
+      const carCenter = car.pos.clone();
+      carCenter.y += 1.05;
+      const delta = new THREE.Vector3().subVectors(this.ballPos, carCenter);
+      const dSq = delta.lengthSq();
+      if (dSq < hitRadius * hitRadius && dSq > 0.001) {
+        const dist = Math.sqrt(dSq);
+        const n = delta.divideScalar(dist);
+        this.ballPos.addScaledVector(n, hitRadius - dist);
+
+        const flipBonus = car.flipTimer > 0 ? 22 : car.boosting ? 12 : 0;
+        const shotPower = Math.max(20, car.vel.length() * 1.38 + flipBonus);
+        this.ballVel.copy(n).multiplyScalar(shotPower);
+        // Add satisfying upward loft so shots clear defenders
+        this.ballVel.y = Math.max(this.ballVel.y, 7.5 + shotPower * 0.16);
+        this.ballVel.clampLength(0, 88);
+
+        this.ballLastTeam = car.team;
+        this.ballLastTouchedBy = car.name;
+        this.arena.setBallTeamColor(car.team === 'blue' ? BLUE_HEX : ORANGE_HEX);
+        this.particles.burst(this.ballPos, car.team === 'blue' ? BLUE_HEX : ORANGE_HEX, 10, 12, 0.85);
+        this.audio.playBallHit(Math.min(1.2, shotPower / 42));
+        if (car.isLocal) {
+          this.camTrauma = Math.min(1, this.camTrauma + 0.35);
+          if (Math.abs(this.ballPos.z) > ARENA_HALF_L - 28) car.shots += 1;
+        }
+      }
+    }
+
+    // Update ball mesh + ground drop-indicator ring
+    this.arena.ballMesh.position.copy(this.ballPos);
+    this.arena.ballRing.position.set(this.ballPos.x, 0.09, this.ballPos.z);
+    this.arena.ballShadow.position.set(this.ballPos.x, 0.06, this.ballPos.z);
+    const heightRatio = Math.max(0.35, 1 - (this.ballPos.y - BALL_RADIUS) / 40);
+    this.arena.ballRing.scale.setScalar(0.7 + heightRatio * 0.65);
+    this.arena.ballShadow.scale.setScalar(heightRatio);
+  }
+
+  private onGoalScored(scoringTeam: ArenaTeam): void {
+    const shotKmh = Math.round(this.ballVel.length() * 2.4);
+    if (this.config.teamSize > 0) {
+      if (scoringTeam === 'blue') this.blueScore += 1;
+      else this.orangeScore += 1;
+    }
+    const scorer = this.cars.find((c) => c.name === this.ballLastTouchedBy && c.team === scoringTeam);
+    if (scorer) scorer.goals += 1;
+
+    const col = scoringTeam === 'blue' ? BLUE_HEX : ORANGE_HEX;
+    this.goalBanner = scoringTeam === 'blue' ? 'BLUE SCORES!' : 'ORANGE SCORES!';
+    this.goalColor = scoringTeam === 'blue' ? '#38bdf8' : '#fb923c';
+    this.goalSub = `${this.ballLastTouchedBy || (scoringTeam === 'blue' ? 'BLUE' : 'ORANGE')} · ${shotKmh} KM/H`;
+    this.goalPauseTimer = 2.4;
+    this.camTrauma = 1.0;
+
+    // Massive celebratory goal explosion knocking cars away!
+    this.particles.burst(this.ballPos, col, 48, 32, 1.9);
+    this.particles.burst(this.ballPos, 0xffffff, 24, 24, 1.4);
+    for (const car of this.cars) {
+      const away = new THREE.Vector3().subVectors(car.pos, this.ballPos);
+      if (away.length() < 55) {
+        away.y = 0.6;
+        away.normalize();
+        car.vel.addScaledVector(away, 38);
+      }
+    }
+    this.audio.playGoalHorn();
+    logger.info('ARENA', `GOAL! ${this.goalBanner} (${this.goalSub}) | Score ${this.blueScore}-${this.orangeScore}`);
+  }
+
+  private resolveZeroSecond(): void {
+    this.zeroSecondLive = false;
+    if (this.blueScore === this.orangeScore) {
+      this.overtime = true;
+      this.timeRemaining = 0;
+      this.goalBanner = 'OVERTIME!';
+      this.goalColor = '#facc15';
+      this.goalSub = 'NEXT GOAL WINS';
+      this.goalPauseTimer = 1.6;
+      this.audio.playLap(true);
+    } else {
+      this.finishMatch();
+    }
+  }
+
+  private finishMatch(): void {
+    if (this.matchEnded) return;
+    this.matchEnded = true;
+    const local = this.cars.find((c) => c.isLocal)!;
+    this.audio.playFinish(this.blueScore >= this.orangeScore ? 1 : 2);
+    this.audio.setMusicOverride('victory');
+    this.config.onMatchEnd?.({
+      blueScore: this.blueScore,
+      orangeScore: this.orangeScore,
+      playerGoals: local.goals,
+      playerShots: local.shots,
+      playerSaves: local.saves,
+      overtime: this.overtime,
+      won: this.blueScore > this.orangeScore,
+    });
+  }
+
+  private syncMeshes(dt: number): void {
+    for (const car of this.cars) {
+      car.mesh.root.position.copy(car.pos);
+      car.mesh.root.rotation.set(0, car.yaw, 0);
+      const flipAngle = car.flipTimer > 0 ? ((0.42 - car.flipTimer) / 0.42) * Math.PI * 2 : 0;
+      car.mesh.bodyPivot.rotation.set(
+        car.pitch + flipAngle * car.flipAxisX,
+        0,
+        car.roll + flipAngle * car.flipAxisZ
+      );
+      car.mesh.setWheelAnim(car.visualSteer, car.wheelSpin);
+      car.mesh.setBoostFlame(car.boosting ? 1.1 : 0, car.team === 'blue' ? 0x38bdf8 : 0xff8800);
+      car.mesh.shadowDisc.position.y = -car.pos.y + 0.08;
+      car.mesh.shadowDisc.scale.setScalar(Math.max(0.35, 1 - car.pos.y * 0.03));
+      car.mesh.teamRing.position.y = -car.pos.y + 0.1;
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const local = this.cars.find((c) => c.isLocal)!;
+    const shakeScale = this.settings.get().cameraShakeScale ?? 1.0;
+
+    let desiredPos: THREE.Vector3;
+    let desiredLook: THREE.Vector3;
+
+    if (this.ballCam) {
+      const toBall = new THREE.Vector3().subVectors(this.ballPos, local.pos);
+      toBall.y = 0;
+      if (toBall.lengthSq() < 1) toBall.set(Math.sin(local.yaw), 0, Math.cos(local.yaw));
+      toBall.normalize();
+      desiredPos = local.pos.clone().addScaledVector(toBall, -13.5);
+      desiredPos.y = Math.max(4.6, local.pos.y + 5.6);
+      desiredLook = this.ballPos.clone().lerp(local.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), 0.25);
+    } else {
+      const back = new THREE.Vector3(-Math.sin(local.yaw), 0, -Math.cos(local.yaw));
+      desiredPos = local.pos.clone().addScaledVector(back, 11.5);
+      desiredPos.y = local.pos.y + 4.8;
+      desiredLook = local.pos.clone().add(new THREE.Vector3(Math.sin(local.yaw) * 10, 2.2, Math.cos(local.yaw) * 10));
+    }
+
+    if (!this.camInitialized) {
+      this.camPos.copy(desiredPos);
+      this.camLook.copy(desiredLook);
+      this.camInitialized = true;
+    } else {
+      this.camPos.lerp(desiredPos, Math.min(1, dt * 8.5));
+      this.camLook.lerp(desiredLook, Math.min(1, dt * 11));
+    }
+
+    const shake = this.camTrauma * this.camTrauma * 0.85 * shakeScale;
+    this.camera.position.copy(this.camPos);
+    if (shake > 0.004) {
+      this.camera.position.x += Math.sin(this.elapsedClock * 50) * shake;
+      this.camera.position.y += Math.cos(this.elapsedClock * 57) * shake;
+    }
+    this.camera.lookAt(this.camLook);
+
+    const targetFov = local.boosting ? 76 : 64;
+    this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    this.camera.updateProjectionMatrix();
+  }
+
+  private emitHUD(): void {
+    const local = this.cars.find((c) => c.isLocal)!;
+    let countdownLabel = '';
+    if (this.countdownTimer > 2.2) countdownLabel = '3';
+    else if (this.countdownTimer > 1.2) countdownLabel = '2';
+    else if (this.countdownTimer > 0.2) countdownLabel = '1';
+    else if (this.countdownTimer > 0) countdownLabel = 'GO!';
+
+    this.config.onHUDUpdate?.({
+      blueScore: this.blueScore,
+      orangeScore: this.orangeScore,
+      timeRemainingSec: this.timeRemaining,
+      overtime: this.overtime,
+      boost: Math.round(local.boost),
+      ballCam: this.ballCam,
+      countdownLabel,
+      goalBanner: this.goalBanner,
+      goalColor: this.goalColor,
+      goalSub: this.goalSub,
+      speedKmh: Math.round(local.vel.length() * 2.5),
+      paused: this.paused,
+      freePlay: this.config.teamSize === 0,
+    });
+  }
+
+  public dispose(): void {
+    this.running = false;
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('mousedown', this.onMouseDown);
+    window.removeEventListener('mouseup', this.onMouseUp);
+    window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('resize', this.onResize);
+    this.audio.stopEngine();
+    this.audio.setMusicOverride(null);
+    this.arena.dispose();
+    this.particles.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
