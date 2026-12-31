@@ -39,7 +39,7 @@ export class ArenaHUD {
         <span class="arena-score arena-orange" data-ref="orange">0</span>
       </div>
       <div class="arena-cam-pill" data-ref="cam">BALL CAM (C)</div>
-      <div class="arena-controls-hint">SPACE Jump/Flip · E / RMB Boost · SHIFT Drift · C Ball Cam · B Stadium</div>
+      <div class="arena-controls-hint">SPACE/A Jump/Flip · E/B/RB Boost · SHIFT/X/LB Drift · C/Y Ball Cam · B/Back Stadium</div>
       <div class="arena-boost-gauge">
         <svg viewBox="0 0 120 120" width="122" height="122">
           <circle cx="60" cy="60" r="50" fill="rgba(7,11,26,0.82)" stroke="rgba(255,255,255,0.16)" stroke-width="10" />

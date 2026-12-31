@@ -124,6 +124,7 @@ interface ArenaInputState {
   throttle: number;
   brake: number;
   steer: number; // +1 left, -1 right
+  pitchInput: number; // +1 forward/nose-down, -1 back/nose-up (aerials & dodge-flips)
   jumpJust: boolean;
   boostHeld: boolean;
   powerslide: boolean;
@@ -176,6 +177,8 @@ export class ArenaEngine {
   private keys = new Set<string>();
   private jumpQueued = false;
   private rmbBoost = false;
+  private prevGpButtons = new Set<number>();
+  private gpInput = { throttle: 0, brake: 0, steer: 0, pitch: 0, boostHeld: false, powerslide: false };
 
   private running = false;
   private rafId: number | null = null;
@@ -291,6 +294,7 @@ export class ArenaEngine {
     window.addEventListener('mousedown', this.onMouseDown);
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('contextmenu', this.onContextMenu);
+    window.addEventListener('blur', this.onBlur);
     window.addEventListener('resize', this.onResize);
 
     this.audio.playMusic('arena', false);
@@ -443,6 +447,111 @@ export class ArenaEngine {
     e.preventDefault();
   };
 
+  private onBlur = () => {
+    this.keys.clear();
+    this.rmbBoost = false;
+  };
+
+  private getActiveGamepad(): Gamepad | null {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const p of pads) {
+      if (p && p.connected) return p;
+    }
+    return pads[0] ?? null;
+  }
+
+  private pulseHaptics(strength = 0.5, durationMs = 110): void {
+    if (!this.settings.get().haptics) return;
+    const pad = this.getActiveGamepad() as (Gamepad & {
+      vibrationActuator?: { playEffect?: (type: string, params: Record<string, number>) => Promise<string> };
+    }) | null;
+    if (pad?.vibrationActuator?.playEffect) {
+      pad.vibrationActuator.playEffect('dual-rumble', {
+        startDelay: 0,
+        duration: durationMs,
+        weakMagnitude: Math.min(1, strength * 0.7),
+        strongMagnitude: Math.min(1, strength),
+      }).catch(() => {});
+    }
+  }
+
+  private pollGamepadFrame(): void {
+    const pad = this.getActiveGamepad();
+    if (!pad) {
+      this.gpInput.throttle = 0;
+      this.gpInput.brake = 0;
+      this.gpInput.steer = 0;
+      this.gpInput.pitch = 0;
+      this.gpInput.boostHeld = false;
+      this.gpInput.powerslide = false;
+      this.prevGpButtons.clear();
+      return;
+    }
+
+    const btnJust = (idx: number, pressed: boolean): boolean => {
+      const prev = this.prevGpButtons.has(idx);
+      if (pressed) this.prevGpButtons.add(idx);
+      else this.prevGpButtons.delete(idx);
+      return pressed && !prev;
+    };
+
+    const dead = (v: number) => (Math.abs(v) < 0.15 ? 0 : v);
+    const stickX = dead(pad.axes[0] ?? 0);
+    const stickY = dead(pad.axes[1] ?? 0);
+
+    let steer = stickX !== 0 ? -stickX : 0;
+    if (pad.buttons[14]?.pressed) steer = 1;
+    if (pad.buttons[15]?.pressed) steer = -1;
+
+    let pitch = stickY !== 0 ? -stickY : 0;
+    if (pad.buttons[12]?.pressed) pitch = 1;
+    if (pad.buttons[13]?.pressed) pitch = -1;
+
+    const rtBtn = pad.buttons[7];
+    const rtVal = rtBtn?.value ?? 0;
+    const throttle = rtVal > 0.08 ? rtVal : rtBtn?.pressed ? 1 : 0;
+
+    const ltBtn = pad.buttons[6];
+    const ltVal = ltBtn?.value ?? 0;
+    const brake = ltVal > 0.08 ? ltVal : ltBtn?.pressed ? 1 : 0;
+
+    const aPressed = Boolean(pad.buttons[0]?.pressed); // Jump / Flip
+    const bPressed = Boolean(pad.buttons[1]?.pressed); // Boost
+    const xPressed = Boolean(pad.buttons[2]?.pressed); // Powerslide / Drift
+    const yPressed = Boolean(pad.buttons[3]?.pressed); // Ball Cam
+    const lbPressed = Boolean(pad.buttons[4]?.pressed); // Powerslide / Drift
+    const rbPressed = Boolean(pad.buttons[5]?.pressed); // Boost
+    const backPressed = Boolean(pad.buttons[8]?.pressed); // Cycle Stadium
+    const startPressed = Boolean(pad.buttons[9]?.pressed); // Pause / Unpause
+
+    if (btnJust(9, startPressed)) {
+      this.togglePause();
+    }
+    if (!this.paused) {
+      if (btnJust(0, aPressed)) {
+        this.jumpQueued = true;
+      }
+      if (btnJust(3, yPressed)) {
+        this.ballCam = !this.ballCam;
+        this.audio.playUI('click');
+      }
+      if (btnJust(8, backPressed)) {
+        this.cycleTheme();
+      }
+    } else {
+      btnJust(0, aPressed);
+      btnJust(3, yPressed);
+      btnJust(8, backPressed);
+    }
+
+    this.gpInput.throttle = throttle;
+    this.gpInput.brake = brake;
+    this.gpInput.steer = steer;
+    this.gpInput.pitch = pitch;
+    this.gpInput.boostHeld = bPressed || rbPressed;
+    this.gpInput.powerslide = xPressed || lbPressed;
+  }
+
   private onResize = () => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
@@ -520,6 +629,8 @@ export class ArenaEngine {
       this.lastFrameTime = now;
       const frameDt = Math.min(0.08, Math.max(0.001, rawDt));
 
+      this.pollGamepadFrame();
+
       if (!this.paused) {
         const timeScale = this.goalPauseTimer > 0 ? 0.35 : 1.0;
         this.simAccumulator += frameDt * timeScale;
@@ -568,19 +679,26 @@ export class ArenaEngine {
 
   private pollLocalInput(): ArenaInputState {
     const k = this.keys;
-    const throttle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
-    const brake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
-    const steer = (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0);
-    const boostHeld = this.rmbBoost || k.has('KeyE') || k.has('KeyX') || k.has('Enter');
-    const powerslide = k.has('ShiftLeft') || k.has('ShiftRight');
+    const kbThrottle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
+    const kbBrake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
+    const kbSteer = (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0);
+    const kbBoost = this.rmbBoost || k.has('KeyE') || k.has('KeyX') || k.has('Enter');
+    const kbPowerslide = k.has('ShiftLeft') || k.has('ShiftRight');
+
+    const throttle = Math.max(kbThrottle, this.gpInput.throttle);
+    const brake = Math.max(kbBrake, this.gpInput.brake);
+    const steer = this.gpInput.steer !== 0 ? this.gpInput.steer : kbSteer;
+    const pitchInput = this.gpInput.pitch !== 0 ? this.gpInput.pitch : kbThrottle - kbBrake;
+    const boostHeld = kbBoost || this.gpInput.boostHeld;
+    const powerslide = kbPowerslide || this.gpInput.powerslide;
     const jumpJust = this.jumpQueued;
     this.jumpQueued = false;
-    return { throttle, brake, steer, jumpJust, boostHeld, powerslide };
+    return { throttle, brake, steer, pitchInput, jumpJust, boostHeld, powerslide };
   }
 
   private computeAIInput(car: ArenaCar): ArenaInputState {
     if (this.countdownTimer > 0) {
-      return { throttle: 0, brake: 0, steer: 0, jumpJust: false, boostHeld: false, powerslide: false };
+      return { throttle: 0, brake: 0, steer: 0, pitchInput: 0, jumpJust: false, boostHeld: false, powerslide: false };
     }
 
     const oppGoalZ = car.team === 'blue' ? ARENA_HALF_L : -ARENA_HALF_L;
@@ -625,6 +743,7 @@ export class ArenaEngine {
       throttle: skillMult,
       brake: 0,
       steer,
+      pitchInput: skillMult,
       jumpJust,
       boostHeld,
       powerslide: Math.abs(diff) > 1.0,
@@ -830,7 +949,7 @@ export class ArenaEngine {
       car.roll += (inp.steer * 0.08 - car.roll) * Math.min(1, dt * 10);
     } else {
       // Airborne attitude control for aerials!
-      car.pitch = Math.max(-1.05, Math.min(1.05, car.pitch + (inp.throttle - inp.brake) * 2.4 * dt));
+      car.pitch = Math.max(-1.05, Math.min(1.05, car.pitch + inp.pitchInput * 2.4 * dt));
       car.roll += (inp.steer * 0.25 - car.roll) * Math.min(1, dt * 6);
       car.airTime += dt;
     }
@@ -851,23 +970,24 @@ export class ArenaEngine {
         if (car.isLocal) this.audio.playHop();
       } else if (car.jumpsLeft > 0 && car.airTime < 1.45) {
         car.jumpsLeft = 0;
-        const hasDir = Math.abs(inp.throttle - inp.brake) > 0.1 || Math.abs(inp.steer) > 0.1;
+        const hasDir = Math.abs(inp.pitchInput) > 0.1 || Math.abs(inp.steer) > 0.1;
         if (hasDir) {
           // Power dodge-flip burst!
           const right = new THREE.Vector3(Math.cos(car.yaw), 0, -Math.sin(car.yaw));
           const flipDir = new THREE.Vector3()
-            .addScaledVector(fwd, inp.throttle - inp.brake)
+            .addScaledVector(fwd, inp.pitchInput)
             .addScaledVector(right, inp.steer);
           if (flipDir.lengthSq() > 0.01) {
             flipDir.normalize();
             car.vel.addScaledVector(flipDir, 28);
             car.vel.y = Math.max(car.vel.y, 4.5);
             car.flipTimer = 0.42;
-            car.flipAxisX = inp.throttle - inp.brake;
+            car.flipAxisX = inp.pitchInput;
             car.flipAxisZ = -inp.steer;
             if (car.isLocal) {
               this.audio.playDodgeFlip();
               this.camTrauma = Math.min(1, this.camTrauma + 0.24);
+              this.pulseHaptics(0.35, 80);
             }
           }
         } else {
@@ -1077,6 +1197,7 @@ export class ArenaEngine {
         this.audio.playBallHit(Math.min(1.2, shotPower / 42));
         if (car.isLocal) {
           this.camTrauma = Math.min(1, this.camTrauma + 0.35);
+          this.pulseHaptics(Math.min(0.9, shotPower / 60), 110);
           if (Math.abs(this.ballPos.z) > ARENA_HALF_L - 28) car.shots += 1;
         }
       }
@@ -1119,6 +1240,7 @@ export class ArenaEngine {
       }
     }
     this.audio.playGoalHorn();
+    this.pulseHaptics(0.95, 260);
     logger.info('ARENA', `GOAL! ${this.goalBanner} (${this.goalSub}) | Score ${this.blueScore}-${this.orangeScore}`);
   }
 
@@ -1251,6 +1373,7 @@ export class ArenaEngine {
     window.removeEventListener('mousedown', this.onMouseDown);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('blur', this.onBlur);
     window.removeEventListener('resize', this.onResize);
     this.audio.stopEngine();
     this.audio.setMusicOverride(null);
