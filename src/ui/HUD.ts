@@ -34,6 +34,8 @@ export class HUD {
   private flashEl: HTMLDivElement;
   private boostLinesEl: HTMLDivElement;
   private predatorEl: HTMLDivElement;
+  private tipEl: HTMLDivElement;
+  private photoPillEl: HTMLDivElement;
   private mirrorFrameEl: HTMLDivElement;
   private splitDividerEl: HTMLDivElement;
   private p2El: HTMLDivElement;
@@ -51,6 +53,8 @@ export class HUD {
       <div class="hud-boost-lines" style="display:none"></div>
       <div class="hud-predator" style="display:none"></div>
       <div class="hud-mirror-frame" style="display:none">REAR VIEW · M</div>
+      <div class="hud-tip-pill" style="display:none"></div>
+      <div class="photo-mode-pill" style="display:none">📸 PHOTO MODE — Enter: Save PNG · F9: Exit</div>
       <div class="hud-split-divider" style="display:none"></div>
       <div class="hud-p2-overlay" style="display:none"></div>
       <div class="hud-ink" style="opacity:0"></div>
@@ -95,6 +99,8 @@ export class HUD {
     this.flashEl = this.el.querySelector('.hud-flash')!;
     this.boostLinesEl = this.el.querySelector('.hud-boost-lines')!;
     this.predatorEl = this.el.querySelector('.hud-predator')!;
+    this.tipEl = this.el.querySelector('.hud-tip-pill')!;
+    this.photoPillEl = this.el.querySelector('.photo-mode-pill')!;
     this.mirrorFrameEl = this.el.querySelector('.hud-mirror-frame')!;
     this.splitDividerEl = this.el.querySelector('.hud-split-divider')!;
     this.p2El = this.el.querySelector('.hud-p2-overlay')!;
@@ -117,6 +123,13 @@ export class HUD {
     }
 
     this.mirrorFrameEl.style.display = h.mirrorEnabled ? 'flex' : 'none';
+    if (h.tipText && !h.predator?.active && !h.photoMode) {
+      this.tipEl.style.display = 'block';
+      this.tipEl.textContent = h.tipText;
+    } else {
+      this.tipEl.style.display = 'none';
+    }
+    this.photoPillEl.style.display = h.photoMode ? 'block' : 'none';
     if (h.splitScreen && h.local2) {
       this.splitDividerEl.style.display = 'block';
       this.p2El.style.display = 'block';

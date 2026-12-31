@@ -14,6 +14,8 @@ import { HUD } from './HUD';
 import { ArenaHUD } from './ArenaHUD';
 import { LogDrawer } from './LogDrawer';
 import { DebugSandbox } from './DebugSandbox';
+import { ProfilerOverlay } from './ProfilerOverlay';
+import { WEATHER_CYCLE_ORDER, WeatherMode } from '../rendering/WeatherSystem';
 import {
   buildArenaResultsEl,
   buildArenaSetupEl,
@@ -36,6 +38,7 @@ export class AppController {
   private musicChip: HTMLButtonElement;
   private logDrawer: LogDrawer;
   private sandbox: DebugSandbox;
+  private profiler: ProfilerOverlay;
 
   private audio = new AudioEngine();
   private settings = new SettingsStore();
@@ -89,6 +92,7 @@ export class AppController {
     });
 
     this.logDrawer = new LogDrawer();
+    this.profiler = new ProfilerOverlay();
     this.sandbox = new DebugSandbox({
       isInRace: () => this.raceEngine !== null,
       onGiveItem: (item) => this.raceEngine?.giveLocalItem(item),
@@ -98,6 +102,7 @@ export class AppController {
       onWarpGlider: () => this.raceEngine?.warpLocalToGlider(),
       onFinalLap: () => this.raceEngine?.jumpToFinalLap(),
       onFinishNow: () => this.raceEngine?.finishNow(),
+      onCycleWeather: () => this.raceEngine?.cycleWeather() ?? 'off',
       onSwitchTrack: (trackId, cc) => {
         this.selectedTrackId = trackId;
         this.selectedCC = cc;
@@ -115,6 +120,7 @@ export class AppController {
     this.root.appendChild(this.logDrawer.chip);
     this.root.appendChild(this.logDrawer.overlay);
     this.root.appendChild(this.sandbox.el);
+    this.root.appendChild(this.profiler.el);
 
     this.mp = new MultiplayerManager({
       onLobbyChange: () => {
@@ -176,11 +182,14 @@ export class AppController {
         const cc = ([50, 100, 150, 200].includes(ccNum) ? ccNum : 150) as CCClass;
         const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' || modeParam === 'SPLIT' ? modeParam : 'VS';
         const triggerPredator = params.get('triggerPredator') === '1';
+        const weatherParam = (params.get('weather') || '').toLowerCase() as WeatherMode;
+        const weatherOverride: WeatherMode | undefined =
+          weatherParam === 'auto' || WEATHER_CYCLE_ORDER.includes(weatherParam) ? weatherParam : undefined;
         this.selectedTrackId = trackId;
         this.selectedCC = cc;
         this.pendingMode = mode;
-        logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown} predator=${triggerPredator}`);
-        this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown, triggerPredator });
+        logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown} predator=${triggerPredator} weather=${weatherOverride ?? 'auto'}`);
+        this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown, triggerPredator, weatherOverride });
       }
     } else if (params.get('join')) {
       const code = params.get('join')!.trim().toUpperCase();
@@ -645,7 +654,7 @@ export class AppController {
     cc: CCClass,
     mode: RaceMode,
     participants?: RaceParticipant[],
-    opts?: { botMode?: boolean; skipCountdown?: boolean; triggerPredator?: boolean }
+    opts?: { botMode?: boolean; skipCountdown?: boolean; triggerPredator?: boolean; weatherOverride?: WeatherMode }
   ): void {
     this.destroyShowroom();
     this.teardownRace();
@@ -682,6 +691,8 @@ export class AppController {
         botMode: opts?.botMode,
         skipCountdown: opts?.skipCountdown,
         triggerPredator: opts?.triggerPredator,
+        weatherOverride: opts?.weatherOverride,
+        onProfilerTick: (dtMs, info) => this.profiler.recordFrame(dtMs, info),
         onHUDUpdate: (hudState) => this.hud?.update(hudState),
         onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
         onSendNetStates: mode === 'ONLINE' ? (list) => this.mp.sendRaceStates(list) : undefined,

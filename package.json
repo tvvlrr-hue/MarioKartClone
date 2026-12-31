@@ -1,6 +1,6 @@
 {
   "name": "shellshock-gp",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "SHELLSHOCK GP — Polished 3D Arcade Kart Racing with online multiplayer, 10 characters x 3 skins, 10 karts, 10 wheels, 10 gliders, synthesized music, leaderboards, and single-file download.",
   "private": true,
   "type": "module",

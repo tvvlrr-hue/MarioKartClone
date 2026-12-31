@@ -804,7 +804,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/api/health") {
-      return jsonResp({ ok: true, service: "shellshock-gp", version: "2.2.0" });
+      return jsonResp({ ok: true, service: "shellshock-gp", version: "2.3.0" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/rooms") {

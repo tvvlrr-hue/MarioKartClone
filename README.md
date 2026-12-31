@@ -5,7 +5,7 @@
 ## Play Instantly
 
 - **Play Live Online (Cloudflare Edge):** [https://shellshock-gp.project-json.workers.dev](https://shellshock-gp.project-json.workers.dev)
-- **GitHub Release Download (`v2.2.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online multiplayer and streaming studio audio built in!
+- **GitHub Release Download (`v2.3.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online multiplayer and streaming studio audio built in!
 - **Windows Quick Launch:** Double-click [`PLAY.bat`](PLAY.bat).
 
 ---
@@ -42,16 +42,19 @@
   - Includes **Public Room Browser**, 4-character room codes, 1-click **Invite Links (`?join=CODE`)**, shared host-synced AI racers, Predator Blast & item replication, and **automatic host migration**.
 - **Leaderboards & Ghosts:**
   - Local leaderboards per track & CC class (`50cc / 100cc / 150cc / 200cc`), seeded Staff Ghosts, and Time Trial Ghost playback/recording.
-- **AAA Visual Overhaul (`v2.1.0`):**
-  - Selective HDR **UnrealBloomPass** (`src/rendering/PostFX.ts`), bespoke lighting across all 8 tracks, and **2048×2048 player-following dynamic shadows**.
+- **AAA Visual Overhaul & GameStarterPack v2.0 Systems (`v2.3.0`):**
+  - Selective HDR **UnrealBloomPass** + **Stage 8 Display Optics** (`DisplayOpticsShader` radial chromatic aberration & speed/boost vignette, `src/rendering/PostFX.ts`), bespoke lighting across all 8 tracks, and **2048×2048 player-following dynamic shadows**.
+  - **Persistent Tire Skid-Marks** (`src/rendering/SkidMarkSystem.ts`) — color-coded pooled ring-buffer ribbons for drifts, off-road dirt/snow, boosts, and cyan anti-gravity trails.
+  - **Dynamic Biome Weather & Wetness** (`src/rendering/WeatherSystem.ts`) — rain, storm (with seeded lightning flashes), snow, rising volcanic embers, petals, underwater bubbles, stardust, wet-road roughness sheen, and `?weather=` URL flag.
+  - **Pre-Race Grid Sweep Camera & Smart Micro-Prompts** — dramatic countdown orbit sweep into chase view + contextual first-race tips (`Weather Effects` & `Racing Hints` toggles in Settings).
   - Sculpted 3D wheel arches, diffusers, flared quad chrome exhausts, glowing LED DRL/tail-light bars, cockpit dashboards, full inverted-fork **Superbike Moto-X**, and 360° expressive chibi world leaders.
   - **1024×1024 PBR biome road textures**, **1024×512 PMREM reflections**, 512×512 terrain grounding, celestial skies & drifting 3D clouds, truss gantries, painted starting grids, cheering grandstands with waving flags, and silky additive radial particles.
-- **Open-Source Studio Music & SFX (`v2.1.0`):**
+- **Open-Source Studio Music & Sidechain Audio (`v2.3.0`):**
   - Real kart racing music (**16 MP3 tracks**, including Final Lap fast variants) & **21 SFX clips** from **SuperTuxKart** (`public/audio/CREDITS.md`), streamed with CORS from Cloudflare Edge (keeping standalone `ShellshockGP.html` under 1 MB!).
-  - Real looping engine (`playbackRate` pitch-mapped to speed/boost) & smooth drift tire skid audio, with automatic synth fallback if offline.
-- **Architecture & Event Bus (`v2.2.0`):** Strict decoupling via typed `EventBus` (`src/game/EventBus.ts`) and architecture rulebook (`AGENTS.md`).
+  - **Sidechain music ducking** during explosions, lightning, goal horns, and hits; real looping engine (`playbackRate` pitch-mapped to speed/boost) & smooth drift tire skid audio, with automatic synth fallback if offline.
+- **Architecture & Event Bus (`v2.3.0`):** Strict decoupling via typed `EventBus` (`src/game/EventBus.ts`) and architecture rulebook (`AGENTS.md`).
 
-- **Dev & Diagnostic Tools:** `F1` Dev Sandbox (with instant **Predator** launch button) · `F8` Bug-Snap + 5s Flight Recorder · `F9` / `` ` `` Live Diagnostic Log Console.
+- **Dev & Diagnostic Tools (`F1–F10`):** `F1` Dev Sandbox (with **Predator** & **Weather** buttons) · `F2` Live Performance Profiler (sparkline, P50/P95/P99, calls/tris) · `F3` Detached Freecam (`WASD`/`Q`/`E`/`IJKL`) · `F8` Bug-Snap + 5s Flight Recorder · `F9` Clean Photo Mode (`Enter` saves PNG) · `F10` Sim Pause / Single-Tick Step (`.` steps) · `` ` `` Live Diagnostic Log Console.
 
 ---
 

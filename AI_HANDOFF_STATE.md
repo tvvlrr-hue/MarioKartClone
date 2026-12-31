@@ -9,9 +9,9 @@
 * **Mode:** Improve Existing Game (In-Place Upgrade — preserving all existing features)
 * **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + Cloudflare Workers + SQLite Durable Objects (`RoomDirectoryDO` + `RaceRoomDO`)
 * **Live Hosted URL:** `https://shellshock-gp.project-json.workers.dev` (Workers Static Assets + Edge WebSockets + Public Room Browser)
-* **Rendering Pipeline (`v2.2.0`):** Selective HDR `UnrealBloomPass` (`src/rendering/PostFX.ts`) for single-player + direct dual-viewport `setViewport`/`setScissor` pass for `2P Split-Screen` (single shadow-map render reused across both split viewports and the live Rear-View Mirror `M`), bespoke lighting across all 8 tracks, 2048×2048 player-following shadows, sculpted 3D wheel arches/diffusers/exhausts/LED bars/cockpits/Superbike, 360° chibi world leaders, 1024×1024 PBR biome roads, 512×512 terrain textures, 1024×512 PMREM env maps, skies/clouds/truss gantries/waving banners, and additive radial glow particles.
-* **Architecture Rulebook & Event Bus (`v2.2.0`):** `AGENTS.md` + typed `EventBus` (`src/game/EventBus.ts`: `OnItemUsed`, `OnLapCompleted`, `OnKartHit`, `OnRankChanged`, `OnSpinBoost`, `OnBulletBill`, `OnShieldBlock`).
-* **Audio Pipeline (`v2.1.0`):** 16 real studio-produced open-source music tracks (including Final Lap `_fast` variants) + 21 SFX clips from **SuperTuxKart** (`public/audio/music/*.mp3`, `public/audio/sfx/*.mp3`, `public/audio/CREDITS.md`), streamed with CORS via Cloudflare Edge `/audio/*` (`publicDir: false` keeps standalone `release/ShellshockGP.html` ~964 KB!). Real looping `engine.mp3` & `skid.mp3` with automatic Web Audio synth fallback if offline.
+* **Rendering Pipeline (`v2.3.0`):** Selective HDR `UnrealBloomPass` + Stage 8 `DisplayOpticsShader` (radial chromatic aberration & speed/boost vignette, `src/rendering/PostFX.ts`) for single-player + direct dual-viewport `setViewport`/`setScissor` pass for `2P Split-Screen` (single shadow-map render reused across both split viewports and the live Rear-View Mirror `M`), **Persistent Tire Skid-Marks** (`src/rendering/SkidMarkSystem.ts`), **Dynamic Biome Weather & Wetness** (`src/rendering/WeatherSystem.ts`, `?weather=`), bespoke lighting across all 8 tracks, 2048×2048 player-following shadows, sculpted 3D wheel arches/diffusers/exhausts/LED bars/cockpits/Superbike, 360° chibi world leaders, 1024×1024 PBR biome roads, 512×512 terrain textures, 1024×512 PMREM env maps, skies/clouds/truss gantries/waving banners, and additive radial glow particles.
+* **Architecture Rulebook, Dev Tools & Event Bus (`v2.3.0`):** `AGENTS.md` + typed `EventBus` (`src/game/EventBus.ts`) + canonical `F1–F10` dev tooling (`F1` Sandbox with `🌦 Weather`, `F2` `ProfilerOverlay`, `F3` Freecam, `F8` Bug-Snap, `F9` Clean Photo Mode, `F10` Single-Step Sim, `` ` `` Log Drawer).
+* **Audio Pipeline (`v2.3.0`):** 16 real studio-produced open-source music tracks (including Final Lap `_fast` variants) + 21 SFX clips from **SuperTuxKart** (`public/audio/music/*.mp3`, `public/audio/sfx/*.mp3`, `public/audio/CREDITS.md`), streamed with CORS via Cloudflare Edge `/audio/*` (`publicDir: false` keeps standalone `release/ShellshockGP.html` ~980 KB!), **sidechain music ducking** on explosions/lightning/goal horns/hits, and real looping `engine.mp3` & `skid.mp3` with automatic Web Audio synth fallback if offline.
 * **Canonical Web Build:** `npm.cmd run build` → `dist/` (GitHub Pages deploy target)
 * **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`, connects cross-origin to Cloudflare Edge multiplayer)
 * **Cloudflare Deploy:** `npm.cmd run deploy:cf` (`npx wrangler deploy`, configured via `wrangler.jsonc` & `worker/index.js`)
@@ -55,14 +55,15 @@
 * `src/main.ts` — Safe boot entry point
 * `src/debug/Logger.ts` — Pre-boot + runtime structured logger
 * `src/debug/BugSnap.ts` — `F8` Bug-Snap + 5s flight recorder + `window.__SHELLSHOCK_TELEMETRY__`
-* `src/ui/LogDrawer.ts` — `F9` / `` ` `` live diagnostic log console
-* `src/ui/DebugSandbox.ts` — `F1` interactive race debug sandbox (includes Predator trigger)
+* `src/ui/LogDrawer.ts` — `` ` `` live diagnostic log console
+* `src/ui/ProfilerOverlay.ts` — `F2` live FPS/frame-time sparkline & WebGL budget overlay
+* `src/ui/DebugSandbox.ts` — `F1` interactive race debug sandbox (includes Predator & Weather triggers)
 * `src/ui/AppController.ts` — Screen router, Cup tracking, URL autostart parser (`triggerPredator`), race & arena lifecycle
 * `src/ui/MenusUI.ts`, `src/ui/GarageUI.ts`, `src/ui/HUD.ts`, `src/ui/ArenaHUD.ts`, `src/ui/TrackPreview.ts`
 * `AGENTS.md` — Architecture rulebook (EventBus, single-source stats, coordinate basis, DO invariants, canonical commands)
 * `src/game/EventBus.ts` — Typed decoupled cross-system event bus
 * `src/game/TrackSpline.ts`, `src/game/KartPhysics.ts`, `src/game/InputManager.ts`, `src/game/AIController.ts`, `src/game/ItemSystem.ts`, `src/game/RaceEngine.ts`, `src/game/ArenaEngine.ts`
-* `src/rendering/WebGLUtils.ts`, `src/rendering/MaterialLibrary.ts`, `src/rendering/KartBuilder.ts`, `src/rendering/TrackBuilder.ts`, `src/rendering/ArenaBuilder.ts`, `src/rendering/ParticleSystem.ts`, `src/rendering/ShowroomScene.ts`
+* `src/rendering/WebGLUtils.ts`, `src/rendering/MaterialLibrary.ts`, `src/rendering/KartBuilder.ts`, `src/rendering/TrackBuilder.ts`, `src/rendering/ArenaBuilder.ts`, `src/rendering/ParticleSystem.ts`, `src/rendering/SkidMarkSystem.ts`, `src/rendering/WeatherSystem.ts`, `src/rendering/PostFX.ts`, `src/rendering/ShowroomScene.ts`
 * `src/audio/AudioEngine.ts`, `src/net/MultiplayerManager.ts`, `src/storage/SettingsStore.ts`, `src/storage/LeaderboardStore.ts`
 * `src/data/roster.ts`, `src/data/tracks.ts`, `src/data/items.ts`
 
@@ -70,7 +71,7 @@
 
 ## 4. VERIFICATION STATUS
 * **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, ~964 KB classic IIFE `release/ShellshockGP.html`, 45 assets on Cloudflare).
-* **Authoritative Online Standings & Custom Server Naming (`v2.2.0`):** `RaceRoomDO` assigns monotonic server finish times, rejects spoofed AI/human finishes, persists `racer_progress` in SQLite across WebSocket hibernation, runs a 12s grace alarm, and emits byte-for-byte identical canonical `race_results` to all players. Live E2E test verified `/api/health` (`2.2.0`), custom `roomName`/`description`/`maxPlayers`, live host & guest updates synced to `/api/rooms`, and `0` leaked rooms on simultaneous disconnect.
+* **Authoritative Online Standings & Custom Server Naming (`v2.3.0`):** `RaceRoomDO` assigns monotonic server finish times, rejects spoofed AI/human finishes, persists `racer_progress` in SQLite across WebSocket hibernation, runs a 12s grace alarm, and emits byte-for-byte identical canonical `race_results` to all players. Live E2E test verified `/api/health` (`2.3.0`), custom `roomName`/`description`/`maxPlayers`, live host & guest updates synced to `/api/rooms`, and `0` leaked rooms on simultaneous disconnect.
 * **Live Playtest Status:** **PASS** across headless Chrome visual playtests (`0` JS/WebGL/CORS errors across every view):
   * `Main Menu` — inline Racer Name input pill, `2P Split` button, sculpted Apex GT Supercar + chibi Julius Caesar.
   * `Online Pre-Lobby` (live Cloudflare & standalone `file://`) — Racer Name bar, Server Name, Server Description, Track/CC/Max Players (2–8), Join by Code, Public Servers browser.

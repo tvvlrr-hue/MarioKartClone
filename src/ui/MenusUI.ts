@@ -336,7 +336,9 @@ export function buildSettingsEl(opts: {
           </select>
         </div>
         <div class="field-row"><label>Shadows</label><input type="checkbox" data-field="shadows" ${s.shadows ? 'checked' : ''} /></div>
-        <div class="field-row"><label>Particles & Sparks</label><input type="checkbox" data-field="particles" ${s.particles ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Particles &amp; Sparks</label><input type="checkbox" data-field="particles" ${s.particles ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Weather Effects</label><input type="checkbox" data-field="weatherEffects" ${s.weatherEffects ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Racing Hints</label><input type="checkbox" data-field="showHints" ${s.showHints ? 'checked' : ''} /></div>
         <div class="field-row"><label>Dynamic FOV Camera</label><input type="checkbox" data-field="dynamicCamera" ${s.dynamicCamera ? 'checked' : ''} /></div>
         <div class="field-row">
           <label>Camera Shake (${Math.round(s.cameraShakeScale * 100)}%)</label>
@@ -377,7 +379,7 @@ export function buildSettingsEl(opts: {
     });
   });
 
-  (['muted', 'shadows', 'particles', 'dynamicCamera', 'haptics', 'showMinimap', 'showSpeedometer'] as const).forEach((field) => {
+  (['muted', 'shadows', 'particles', 'weatherEffects', 'showHints', 'dynamicCamera', 'haptics', 'showMinimap', 'showSpeedometer'] as const).forEach((field) => {
     el.querySelector(`[data-field="${field}"]`)?.addEventListener('change', (e) => {
       opts.settings.update({ [field]: (e.target as HTMLInputElement).checked });
       opts.onApply();

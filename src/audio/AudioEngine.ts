@@ -473,6 +473,8 @@ export class AudioEngine {
   private masterVolume = 0.8;
   private musicVolume = 0.65;
   private sfxVolume = 0.85;
+  private duckFactor = 1.0;
+  private duckTimer: number | null = null;
   private muted = false;
 
   // Track state
@@ -564,14 +566,31 @@ export class AudioEngine {
 
   private targetMusicElementVolume(): number {
     if (this.muted) return 0;
-    return Math.max(0, Math.min(1, this.masterVolume * this.musicVolume));
+    return Math.max(0, Math.min(1, this.masterVolume * this.musicVolume * this.duckFactor));
+  }
+
+  public duckMusic(factor = 0.52, durationMs = 650): void {
+    this.duckFactor = Math.min(this.duckFactor, Math.max(0.15, Math.min(1, factor)));
+    if (this.ctx && this.musicGain) {
+      this.musicGain.gain.setTargetAtTime(this.musicVolume * this.duckFactor, this.ctx.currentTime, 0.025);
+    }
+    this.smoothMusicElementVolume();
+    if (this.duckTimer !== null) window.clearTimeout(this.duckTimer);
+    this.duckTimer = window.setTimeout(() => {
+      this.duckTimer = null;
+      this.duckFactor = 1.0;
+      if (this.ctx && this.musicGain) {
+        this.musicGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.14);
+      }
+      this.smoothMusicElementVolume();
+    }, durationMs);
   }
 
   private applyVolumes(): void {
     if (this.ctx && this.masterGain && this.musicGain && this.sfxGain) {
       const now = this.ctx.currentTime;
       this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, now, 0.03);
-      this.musicGain.gain.setTargetAtTime(this.musicVolume, now, 0.03);
+      this.musicGain.gain.setTargetAtTime(this.musicVolume * this.duckFactor, now, 0.03);
       this.sfxGain.gain.setTargetAtTime(this.sfxVolume, now, 0.03);
     }
     this.smoothMusicElementVolume();
@@ -1309,12 +1328,14 @@ export class AudioEngine {
   }
 
   public playHit(): void {
+    this.duckMusic(0.65, 420);
     if (this.playSfxBuffer('crash', { gain: 0.68, rate: 1.0 })) return;
     this.tone(320, 80, 0.35, 'sawtooth', 0.22);
     if (this.ctx && this.sfxGain) this.playSnare(this.ctx.currentTime, 0.25, this.sfxGain);
   }
 
   public playExplosion(): void {
+    this.duckMusic(0.50, 700);
     if (this.playSfxBuffer('explosion', { gain: 0.78, rate: 1.0 })) return;
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
     const t = this.ctx.currentTime;
@@ -1336,6 +1357,7 @@ export class AudioEngine {
   }
 
   public playLightning(): void {
+    this.duckMusic(0.50, 700);
     if (this.playSfxBuffer('thunder', { gain: 0.78, rate: 1.0 })) return;
     this.playExplosion();
     this.tone(1400, 160, 0.45, 'sawtooth', 0.18);
@@ -1391,6 +1413,7 @@ export class AudioEngine {
   }
 
   public playGoalHorn(): void {
+    this.duckMusic(0.50, 700);
     if (this.playSfxBuffer('goal', { gain: 0.8, rate: 1.0, jitter: false, maxDuration: 5.5, fadeOut: 1.2 })) {
       return;
     }

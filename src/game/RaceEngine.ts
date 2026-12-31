@@ -10,9 +10,12 @@ import { TrackSpline } from './TrackSpline';
 import { BuiltTrack, buildTrackScene } from '../rendering/TrackBuilder';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
+import { SkidMarkSystem } from '../rendering/SkidMarkSystem';
+import { WEATHER_CYCLE_ORDER, WeatherMode, WeatherSystem } from '../rendering/WeatherSystem';
 import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
 import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
 import { PostFXPipeline } from '../rendering/PostFX';
+import type { ProfilerSampleInfo } from '../ui/ProfilerOverlay';
 import { InputManager } from './InputManager';
 import {
   RacerState,
@@ -54,9 +57,11 @@ export interface RaceConfig {
   onSendNetItem?: (action: ItemNetworkAction) => void;
   onSendNetFinish?: (id: string, timeMs: number, bestLapMs: number) => void;
   onFatalError?: (message: string) => void;
+  onProfilerTick?: (dtMs: number, info: ProfilerSampleInfo) => void;
   botMode?: boolean;
   skipCountdown?: boolean;
   triggerPredator?: boolean;
+  weatherOverride?: WeatherMode;
 }
 
 export interface NetRacerState {
@@ -144,6 +149,8 @@ export interface HUDState {
   showMinimap: boolean;
   showSpeedometer: boolean;
   predator: PredatorHUDState | null;
+  tipText: string;
+  photoMode?: boolean;
 }
 
 export class RaceEngine {
@@ -166,6 +173,12 @@ export class RaceEngine {
   private spline: TrackSpline;
   private builtTrack: BuiltTrack;
   private particles: ParticleSystem;
+  private skidMarks: SkidMarkSystem;
+  private skidPrev = new Map<string, { left: THREE.Vector3; right: THREE.Vector3; valid: boolean }>();
+  private weather: WeatherSystem | null = null;
+  private weatherCycleIdx = -1;
+  private roadMaterials: THREE.MeshStandardMaterial[] = [];
+  private baseRoadRoughness = new Map<THREE.MeshStandardMaterial, number>();
   private itemSystem: ItemSystem;
   private input: InputManager;
   private ai = new AIController();
@@ -216,6 +229,23 @@ export class RaceEngine {
   private camTrauma = 0;
   private camLagDist = 0;
   private camDriftSwing = 0;
+  private opticsChromatic = 0;
+  private opticsVignette = 0.12;
+
+  // Canonical F3 Freecam / F9 Photo Mode / F10 Single-Step state
+  private freecamActive = false;
+  private freecamPos = new THREE.Vector3();
+  private freecamYaw = 0;
+  private freecamPitch = -0.18;
+  private photoModeActive = false;
+  private stepPaused = false;
+  private stepOneTick = false;
+  private toolKeys = new Set<string>();
+
+  // First-60-seconds smart micro-prompt queue
+  private shownTips = new Set<string>();
+  private activeTipText = '';
+  private activeTipTimer = 0;
 
   // MW2-style Controllable Predator Missile state!
   private predator: {
@@ -338,6 +368,30 @@ export class RaceEngine {
     this.particles = new ParticleSystem(320);
     this.particles.setEnabled(s.particles);
     this.scene.add(this.particles.mesh);
+
+    this.skidMarks = new SkidMarkSystem(700);
+    this.skidMarks.setEnabled(s.particles);
+    this.scene.add(this.skidMarks.mesh);
+
+    // Collect road materials for dynamic wetness roughness modulation
+    this.builtTrack.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.material instanceof THREE.MeshStandardMaterial) {
+        if (obj.material.roughness <= 0.85 && obj.geometry instanceof THREE.BufferGeometry && obj.geometry.attributes.uv) {
+          if (obj.name.toLowerCase().includes('road') || (!obj.name && obj.receiveShadow)) {
+            this.roadMaterials.push(obj.material);
+            this.baseRoadRoughness.set(obj.material, obj.material.roughness);
+          }
+        }
+      }
+    });
+
+    if (s.weatherEffects && s.graphicsQuality !== 'low') {
+      const initialWeather: WeatherMode = config.weatherOverride ?? 'auto';
+      this.weather = new WeatherSystem(trackDef.theme, s.graphicsQuality, initialWeather);
+      this.scene.add(this.weather.group);
+      this.weatherCycleIdx = WEATHER_CYCLE_ORDER.indexOf(this.weather.mode);
+      this.applyRoadWetness(this.weather.getWetness());
+    }
 
     this.itemSystem = new ItemSystem(this.spline, this.particles, {
       onCoin: () => this.audio.playCoin(),
@@ -541,8 +595,99 @@ export class RaceEngine {
   public start(): void {
     if (this.running) return;
     this.running = true;
+    window.addEventListener('keydown', this.onToolKeyDown);
+    window.addEventListener('keyup', this.onToolKeyUp);
     this.lastFrameTime = performance.now();
     this.loop(this.lastFrameTime);
+  }
+
+  private onToolKeyDown = (e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+    this.toolKeys.add(e.code);
+
+    if (e.code === 'F3') {
+      e.preventDefault();
+      this.freecamActive = !this.freecamActive;
+      if (this.freecamActive) {
+        this.freecamPos.copy(this.camera.position);
+        const dir = new THREE.Vector3();
+        this.camera.getWorldDirection(dir);
+        this.freecamYaw = Math.atan2(dir.x, dir.z);
+        this.freecamPitch = Math.asin(Math.max(-0.98, Math.min(0.98, dir.y)));
+        this.showBanner('📷 FREECAM (F3 to exit)', '#38bdf8', 2.0);
+        this.bannerCompact = true;
+      } else {
+        this.bannerText = '';
+        this.bannerCompact = false;
+      }
+    } else if (e.code === 'F9') {
+      e.preventDefault();
+      this.photoModeActive = !this.photoModeActive;
+      document.body.classList.toggle('photo-mode', this.photoModeActive);
+      if (this.photoModeActive) {
+        this.audio.updateEngine(0, false, false, true);
+      }
+    } else if (e.code === 'Enter' && this.photoModeActive) {
+      e.preventDefault();
+      this.saveCleanPhoto();
+    } else if (e.code === 'F10') {
+      e.preventDefault();
+      if (e.shiftKey && this.stepPaused) {
+        this.stepOneTick = true;
+      } else {
+        this.stepPaused = !this.stepPaused;
+        this.showBanner(this.stepPaused ? '⏸ SIM PAUSED (F10: resume · .: step)' : '▶ SIM RESUMED', '#ffd13b', 1.4);
+        this.bannerCompact = true;
+      }
+    } else if (e.code === 'Period' && this.stepPaused && this.config.mode !== 'SPLIT') {
+      e.preventDefault();
+      this.stepOneTick = true;
+    }
+  };
+
+  private onToolKeyUp = (e: KeyboardEvent) => {
+    this.toolKeys.delete(e.code);
+  };
+
+  private saveCleanPhoto(): void {
+    try {
+      const dataUrl = this.renderer.domElement.toDataURL('image/png');
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15).replace('T', '-');
+      a.href = dataUrl;
+      a.download = `shellshock-photo-${stamp}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      logger.info('PHOTO', `Saved clean photo ${a.download}`);
+    } catch (err) {
+      logger.warn('PHOTO', 'Failed to capture clean PNG', err);
+    }
+  }
+
+  private applyRoadWetness(wetness: number): void {
+    for (const mat of this.roadMaterials) {
+      const base = this.baseRoadRoughness.get(mat) ?? mat.roughness;
+      mat.roughness = Math.max(0.14, base - wetness * 0.42);
+      mat.needsUpdate = true;
+    }
+  }
+
+  public cycleWeather(): WeatherMode {
+    if (!this.weather) {
+      const s = this.settings.get();
+      this.weather = new WeatherSystem(this.spline.track.theme, s.graphicsQuality === 'low' ? 'medium' : s.graphicsQuality, 'clear');
+      this.scene.add(this.weather.group);
+    }
+    this.weatherCycleIdx = (this.weatherCycleIdx + 1) % WEATHER_CYCLE_ORDER.length;
+    const next = WEATHER_CYCLE_ORDER[this.weatherCycleIdx];
+    this.weather.setMode(next);
+    this.applyRoadWetness(this.weather.getWetness());
+    this.showBanner(`🌦 WEATHER: ${next.toUpperCase()}`, '#38bdf8', 1.4);
+    this.bannerCompact = true;
+    logger.info('SANDBOX', `Weather -> ${next}`);
+    return next;
   }
 
   public togglePause(): void {
@@ -751,8 +896,14 @@ export class RaceEngine {
         this.togglePause();
       }
 
-      if (!this.paused) {
-        if (this.hitStopTimer > 0) {
+      if (!this.paused && !this.photoModeActive && !this.freecamActive) {
+        if (this.stepPaused) {
+          if (this.stepOneTick) {
+            this.stepOneTick = false;
+            this.elapsedClock += RaceEngine.FIXED_DT;
+            this.stepSimulation(RaceEngine.FIXED_DT, localInput, localInput2);
+          }
+        } else if (this.hitStopTimer > 0) {
           this.hitStopTimer = Math.max(0, this.hitStopTimer - frameDt);
         } else {
           // Deterministic fixed-timestep physics accumulator (60Hz, max 4 substeps per frame)
@@ -768,6 +919,18 @@ export class RaceEngine {
         }
       } else {
         this.audio.updateEngine(0, false, false, true);
+      }
+
+      if (this.freecamActive) {
+        this.updateFreecam(frameDt);
+      }
+
+      if (this.weather && !this.paused) {
+        this.weather.update(frameDt, this.camera.position);
+        const lp = this.weather.getLightningPulse();
+        if (lp > 0.01) {
+          this.lightningFlash = Math.max(this.lightningFlash, lp * 0.45);
+        }
       }
 
       const local = this.racers.find((r) => r.id === 'local') ?? this.racers.find((r) => r.isLocal);
@@ -861,6 +1024,15 @@ export class RaceEngine {
         }
       }
       this.emitHUD();
+
+      this.config.onProfilerTick?.(frameDt * 1000, {
+        calls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        weather: this.weather ? this.weather.mode : 'off',
+        mode: this.config.mode,
+      });
 
       this.rafId = requestAnimationFrame(this.loop);
     } catch (err) {
@@ -1257,6 +1429,51 @@ export class RaceEngine {
       km.setOrbitItems(orbitKind, r.itemCharges, this.elapsedClock);
       km.setHeldTrailItem(r.trailingShield ? r.heldItem : null);
 
+      // Persistent Tire Skid-Marks (02_03 §2.6)
+      if (this.settings.get().particles) {
+        const prev = this.skidPrev.get(r.id);
+        const shouldStamp =
+          r.grounded &&
+          r.respawnTimer <= 0 &&
+          r.bulletBillTimer <= 0 &&
+          (r.drifting ||
+            (r.speed > 18 && r.lastProjection.surface === 'offroad') ||
+            (r.boostTimer > 0.2 && r.speed > 26) ||
+            (r.antiGrav && r.speed > 26));
+        if (!shouldStamp) {
+          if (prev) prev.valid = false;
+        } else {
+          const sinY = Math.sin(r.yaw);
+          const cosY = Math.cos(r.yaw);
+          const rx = cosY;
+          const rz = -sinY;
+          const leftPt = new THREE.Vector3(r.pos.x - sinY * 1.05 - rx * 0.78, r.pos.y + 0.05, r.pos.z - cosY * 1.05 - rz * 0.78);
+          const rightPt = new THREE.Vector3(r.pos.x - sinY * 1.05 + rx * 0.78, r.pos.y + 0.05, r.pos.z - cosY * 1.05 + rz * 0.78);
+          if (prev && prev.valid) {
+            const dist = prev.left.distanceTo(leftPt);
+            if (dist >= 0.35 && dist <= 6.0) {
+              const colorHex = r.antiGrav
+                ? 0x22d3ee
+                : r.boostTimer > 0.2
+                  ? 0xfb923c
+                  : this.spline.track.theme === 'snow'
+                    ? 0x64748b
+                    : r.lastProjection.surface === 'offroad'
+                      ? 0x5c3a21
+                      : 0x0f172a;
+              const col = new THREE.Color(colorHex);
+              const rightVec = new THREE.Vector3(rx, 0, rz);
+              this.skidMarks.stampQuad(prev.left, leftPt, rightVec, 0.16, col);
+              this.skidMarks.stampQuad(prev.right, rightPt, rightVec, 0.16, col);
+              prev.left.copy(leftPt);
+              prev.right.copy(rightPt);
+            }
+          } else {
+            this.skidPrev.set(r.id, { left: leftPt, right: rightPt, valid: true });
+          }
+        }
+      }
+
       // Anchor contact shadow directly on the road plane below kart
       const groundY = r.lastProjection.center.y + r.lastProjection.left.y * r.lastProjection.lateral;
       const alt = Math.max(0, r.pos.y - groundY);
@@ -1489,7 +1706,54 @@ export class RaceEngine {
     }
   }
 
+  private updateFreecam(dt: number): void {
+    const rotSpeed = 1.65;
+    if (this.toolKeys.has('KeyJ')) this.freecamYaw += rotSpeed * dt;
+    if (this.toolKeys.has('KeyL')) this.freecamYaw -= rotSpeed * dt;
+    if (this.toolKeys.has('KeyI')) this.freecamPitch = Math.min(1.35, this.freecamPitch + rotSpeed * dt);
+    if (this.toolKeys.has('KeyK')) this.freecamPitch = Math.max(-1.35, this.freecamPitch - rotSpeed * dt);
+
+    const moveSpeed = (this.toolKeys.has('ShiftLeft') || this.toolKeys.has('ShiftRight') ? 85 : 38) * dt;
+    const fx = Math.sin(this.freecamYaw) * Math.cos(this.freecamPitch);
+    const fy = Math.sin(this.freecamPitch);
+    const fz = Math.cos(this.freecamYaw) * Math.cos(this.freecamPitch);
+    const rx = Math.cos(this.freecamYaw);
+    const rz = -Math.sin(this.freecamYaw);
+
+    if (this.toolKeys.has('KeyW') || this.toolKeys.has('ArrowUp')) {
+      this.freecamPos.x += fx * moveSpeed;
+      this.freecamPos.y += fy * moveSpeed;
+      this.freecamPos.z += fz * moveSpeed;
+    }
+    if (this.toolKeys.has('KeyS') || this.toolKeys.has('ArrowDown')) {
+      this.freecamPos.x -= fx * moveSpeed;
+      this.freecamPos.y -= fy * moveSpeed;
+      this.freecamPos.z -= fz * moveSpeed;
+    }
+    if (this.toolKeys.has('KeyA') || this.toolKeys.has('ArrowLeft')) {
+      this.freecamPos.x += rx * moveSpeed;
+      this.freecamPos.z += rz * moveSpeed;
+    }
+    if (this.toolKeys.has('KeyD') || this.toolKeys.has('ArrowRight')) {
+      this.freecamPos.x -= rx * moveSpeed;
+      this.freecamPos.z -= rz * moveSpeed;
+    }
+    if (this.toolKeys.has('KeyE')) this.freecamPos.y += moveSpeed;
+    if (this.toolKeys.has('KeyQ')) this.freecamPos.y -= moveSpeed;
+
+    this.camera.position.copy(this.freecamPos);
+    this.camera.lookAt(
+      this.freecamPos.x + fx * 20,
+      this.freecamPos.y + fy * 20,
+      this.freecamPos.z + fz * 20
+    );
+  }
+
   private updateCamera(dt: number, lookBack: boolean): void {
+    if (this.freecamActive) {
+      return;
+    }
+
     // MW2 Predator Drone Overhead Thermal Camera!
     if (this.predator?.active) {
       const p = this.predator;
@@ -1579,7 +1843,42 @@ export class RaceEngine {
     }
     this.camera.lookAt(this.camLook);
 
-    // Layer 4: smooth velocity-coupled dynamic FOV (60 -> 80 deg for strong speed sensation!)
+    // Pre-Race Grid Sweep Camera (08_02 / 02_05)
+    if (
+      this.countdownTimer > 0.35 &&
+      !this.config.skipCountdown &&
+      this.config.mode !== 'SPLIT' &&
+      dyn
+    ) {
+      const tRaw = Math.max(0, Math.min(1, (3.4 - this.countdownTimer) / 3.05));
+      const t = tRaw * tRaw * (3 - 2 * tRaw);
+      const angle = local.yaw + (1 - t) * 2.25;
+      const sweepDist = 11.5 - t * 2.1;
+      const sweepH = 3.2 + t * 1.2;
+      this.camera.position.set(
+        local.pos.x - Math.sin(angle) * sweepDist,
+        local.pos.y + sweepH,
+        local.pos.z - Math.cos(angle) * sweepDist
+      );
+      this.camera.lookAt(
+        local.pos.x + Math.sin(local.yaw) * (t * 6.5),
+        local.pos.y + 1.8,
+        local.pos.z + Math.cos(local.yaw) * (t * 6.5)
+      );
+      this.camera.fov = 56 + t * 4;
+      this.camera.updateProjectionMatrix();
+      this.camPos.copy(this.camera.position);
+      this.camLook.set(
+        local.pos.x + Math.sin(local.yaw) * (t * 6.5),
+        local.pos.y + 1.8,
+        local.pos.z + Math.cos(local.yaw) * (t * 6.5)
+      );
+      this.camInitialized = true;
+      this.postFx?.setOptics(0, 0.14);
+      return;
+    }
+
+    // Layer 4: smooth velocity-coupled dynamic FOV (60 -> 82 deg for strong speed sensation!)
     const speedNorm = Math.min(1, Math.abs(local.speed) / 55);
     const targetFov = dyn
       ? local.bulletBillTimer > 0
@@ -1592,6 +1891,17 @@ export class RaceEngine {
       : 62;
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
     this.camera.updateProjectionMatrix();
+
+    // Stage 8 Display Optics: radial chromatic aberration + dynamic vignette
+    const boosting = local.boostTimer > 0 || local.starTimer > 0 || local.bulletBillTimer > 0;
+    const targetChrom = dyn
+      ? ((local.bulletBillTimer > 0 ? 0.0065 : local.boostTimer > 0 ? 0.0042 : 0) + this.camTrauma * 0.005) *
+        Math.min(1, shakeScale)
+      : 0;
+    const targetVig = dyn ? 0.12 + speedNorm * 0.08 + (boosting ? 0.12 : 0) : 0.08;
+    this.opticsChromatic += (targetChrom - this.opticsChromatic) * Math.min(1, dt * 10);
+    this.opticsVignette += (targetVig - this.opticsVignette) * Math.min(1, dt * 8);
+    this.postFx?.setOptics(this.opticsChromatic, this.opticsVignette);
   }
 
   private updateSecondaryCamera(r: RacerState, cam: THREE.PerspectiveCamera, dt: number, lookBack: boolean): void {
@@ -1789,6 +2099,32 @@ export class RaceEngine {
       };
     }
 
+    // First-60-seconds smart micro-prompt queue (08_02)
+    let tipText = '';
+    if (s.showHints && !this.botMode && this.config.mode !== 'SPLIT' && !this.predator?.active && !this.photoModeActive) {
+      const tryTip = (key: string, text: string, dur = 3.6) => {
+        if (this.shownTips.has(key)) return;
+        this.shownTips.add(key);
+        this.activeTipText = text;
+        this.activeTipTimer = dur;
+      };
+      if (this.countdownTimer > 0.8 && this.countdownTimer < 2.9) {
+        tryTip('rocket_start', '🚀 ROCKET START: Hold W right as "2" fades!', 2.4);
+      } else if (this.raceTimeMs > 2500 && this.raceTimeMs < 9000) {
+        tryTip('drift_boost', '🔥 DRIFT BOOST: Hold SPACE while turning — release on sparks!', 3.8);
+      } else if (local.heldItem && ITEMS[local.heldItem]?.canTrail) {
+        tryTip('rear_shield', '🛡 REAR SHIELD: Hold E to trail behind your kart & block shells!', 3.8);
+      } else if (local.gliding) {
+        tryTip('glider_pitch', '🪂 GLIDER PITCH: Hold S to float higher, W to dive faster!', 3.6);
+      } else if (local.antiGrav) {
+        tryTip('anti_grav', '⚡ ANTI-GRAVITY: Bump rivals for a SPIN BOOST!', 3.4);
+      }
+      if (this.activeTipTimer > 0) {
+        this.activeTipTimer = Math.max(0, this.activeTipTimer - 1 / 60);
+        tipText = this.activeTipText;
+      }
+    }
+
     const local2 = this.racers.find((r) => r.id === 'local2');
     this.config.onHUDUpdate?.({
       track: this.spline.track,
@@ -1814,6 +2150,8 @@ export class RaceEngine {
       showMinimap: s.showMinimap,
       showSpeedometer: s.showSpeedometer,
       predator: predatorHud,
+      tipText,
+      photoMode: this.photoModeActive,
     });
   }
 
@@ -1824,6 +2162,9 @@ export class RaceEngine {
       this.rafId = null;
     }
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onToolKeyDown);
+    window.removeEventListener('keyup', this.onToolKeyUp);
+    document.body.classList.remove('photo-mode');
     this.audio.stopEngine();
     this.audio.setMusicOverride(null);
     this.audio.setFinalLap(false);
@@ -1832,6 +2173,9 @@ export class RaceEngine {
     this.itemSystem.clear();
     this.builtTrack.dispose();
     this.particles.dispose();
+    this.skidMarks.dispose();
+    this.weather?.dispose();
+    this.weather = null;
     this.postFx?.dispose();
     this.postFx = null;
     this.renderer.dispose();

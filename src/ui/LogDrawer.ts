@@ -23,7 +23,7 @@ export class LogDrawer {
   constructor() {
     this.chip = document.createElement('button');
     this.chip.className = 'log-chip';
-    this.chip.title = 'Open Diagnostic Logs (F9 or `)';
+    this.chip.title = 'Open Diagnostic Logs (`)';
     this.chip.innerHTML = `📋 Logs <span class="log-badge" style="display:none">0</span>`;
     this.badgeEl = this.chip.querySelector('.log-badge')!;
     this.chip.addEventListener('click', () => this.toggle());
@@ -35,7 +35,7 @@ export class LogDrawer {
       <div class="log-drawer-header">
         <div>
           <strong>SHELLSHOCK GP — Diagnostic Log Console</strong>
-          <span style="font-size:11px;color:var(--text-muted);margin-left:8px">(F9 or \` to toggle)</span>
+          <span style="font-size:11px;color:var(--text-muted);margin-left:8px">(\` to toggle)</span>
         </div>
         <div class="log-drawer-actions">
           <button class="btn btn-sm btn-gold" data-act="bugsnap">📸 Bug-Snap (F8)</button>
@@ -104,7 +104,7 @@ export class LogDrawer {
   private onKeyDown = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-    if (e.code === 'F9' || e.code === 'Backquote') {
+    if (e.code === 'Backquote') {
       e.preventDefault();
       this.toggle();
     }

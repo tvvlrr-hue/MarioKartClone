@@ -11,6 +11,7 @@ export interface SandboxCallbacks {
   onWarpGlider: () => void;
   onFinalLap: () => void;
   onFinishNow: () => void;
+  onCycleWeather?: () => string;
   onSwitchTrack: (trackId: string, cc: CCClass) => void;
   onOpenLogs: () => void;
   getReadout: () => string;
@@ -49,6 +50,7 @@ export class DebugSandbox {
           <button class="btn btn-sm" data-act="glider">🪂 Glider Ramp</button>
           <button class="btn btn-sm" data-act="final">🏁 Final Lap</button>
           <button class="btn btn-sm" data-act="finish">🏆 Finish Now</button>
+          <button class="btn btn-sm" data-act="weather">🌦 Weather</button>
           <button class="btn btn-sm btn-gold" data-act="bugsnap">📸 Bug-Snap (F8)</button>
         </div>
       </div>
@@ -65,7 +67,7 @@ export class DebugSandbox {
         </div>
       </div>
       <div class="sandbox-section" style="display:flex;gap:6px">
-        <button class="btn btn-sm btn-ghost" style="flex:1" data-act="logs">📋 Open Logs (F9)</button>
+        <button class="btn btn-sm btn-ghost" style="flex:1" data-act="logs">📋 Open Logs (\`)</button>
       </div>
     `;
 
@@ -83,6 +85,10 @@ export class DebugSandbox {
     this.el.querySelector('[data-act="glider"]')!.addEventListener('click', () => this.cb.onWarpGlider());
     this.el.querySelector('[data-act="final"]')!.addEventListener('click', () => this.cb.onFinalLap());
     this.el.querySelector('[data-act="finish"]')!.addEventListener('click', () => this.cb.onFinishNow());
+    this.el.querySelector('[data-act="weather"]')?.addEventListener('click', (e) => {
+      const mode = this.cb.onCycleWeather?.();
+      if (mode) (e.currentTarget as HTMLButtonElement).textContent = `🌦 ${mode}`;
+    });
     this.el.querySelector('[data-act="bugsnap"]')!.addEventListener('click', () => bugSnap.captureBugSnap());
     this.el.querySelector('[data-act="logs"]')!.addEventListener('click', () => this.cb.onOpenLogs());
 

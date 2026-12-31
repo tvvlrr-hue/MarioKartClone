@@ -24,6 +24,8 @@ export interface GameSettings {
   graphicsQuality: GraphicsQuality;
   shadows: boolean;
   particles: boolean;
+  weatherEffects: boolean;
+  showHints: boolean;
   dynamicCamera: boolean;
   cameraShakeScale: number;
   haptics: boolean;
@@ -57,6 +59,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   graphicsQuality: 'high',
   shadows: true,
   particles: true,
+  weatherEffects: true,
+  showHints: true,
   dynamicCamera: true,
   cameraShakeScale: 1.0,
   haptics: true,

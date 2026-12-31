@@ -3,7 +3,41 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { logger } from '../debug/Logger';
+
+const DisplayOpticsShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uChromatic: { value: 0.0 },
+    uVignette: { value: 0.12 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uChromatic;
+    uniform float uVignette;
+    varying vec2 vUv;
+    void main() {
+      vec2 uv = vUv;
+      vec2 dir = uv - 0.5;
+      float dist = length(dir);
+      vec2 off = dir * dist * uChromatic;
+      float r = texture2D(tDiffuse, uv + off).r;
+      vec4 base = texture2D(tDiffuse, uv);
+      float b = texture2D(tDiffuse, uv - off).b;
+      vec3 col = vec3(r, base.g, b);
+      col *= 1.0 - smoothstep(0.42, 0.96, dist) * uVignette;
+      gl_FragColor = vec4(col, base.a);
+    }
+  `,
+};
 
 export interface PostFXOptions {
   bloomStrength?: number;
@@ -32,6 +66,7 @@ export class PostFXPipeline {
   private renderPass: RenderPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private outputPass: OutputPass | null = null;
+  private opticsPass: ShaderPass | null = null;
   private renderTarget: THREE.WebGLRenderTarget | null = null;
 
   private enabled: boolean;
@@ -99,6 +134,9 @@ export class PostFXPipeline {
 
       this.outputPass = new OutputPass();
       this.composer.addPass(this.outputPass);
+
+      this.opticsPass = new ShaderPass(DisplayOpticsShader);
+      this.composer.addPass(this.opticsPass);
     } catch (err) {
       this.failed = true;
       this.cleanupPasses();
@@ -119,6 +157,10 @@ export class PostFXPipeline {
       if (this.outputPass) {
         this.outputPass.dispose();
         this.outputPass = null;
+      }
+      if (this.opticsPass) {
+        this.opticsPass.dispose();
+        this.opticsPass = null;
       }
       if (this.composer) {
         this.composer.dispose();
@@ -159,6 +201,12 @@ export class PostFXPipeline {
     this.bloomPass.radius = radius;
     this.bloomPass.threshold = threshold;
     this.bloomPass.enabled = strength > 0.001;
+  }
+
+  public setOptics(chromatic: number, vignette: number): void {
+    if (!this.opticsPass) return;
+    this.opticsPass.uniforms.uChromatic.value = Math.max(0, Math.min(0.012, chromatic));
+    this.opticsPass.uniforms.uVignette.value = Math.max(0, Math.min(0.45, vignette));
   }
 
   public setEnabled(enabled: boolean): void {
