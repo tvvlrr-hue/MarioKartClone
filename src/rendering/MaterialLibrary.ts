@@ -1887,8 +1887,8 @@ export function getHexGlassTexture(): THREE.CanvasTexture {
 
   const [c, ctx] = makeCanvas(256, 256);
   ctx.clearRect(0, 0, 256, 256);
-  ctx.strokeStyle = 'rgba(125,211,252,0.42)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(224,242,254,0.34)';
+  ctx.lineWidth = 2;
 
   const r = 24;
   const h = r * Math.sqrt(3);
@@ -1909,13 +1909,85 @@ export function getHexGlassTexture(): THREE.CanvasTexture {
     }
   }
 
-  const tex = finalizeTex(c, 6, 2, true);
+  const tex = finalizeTex(c, 10, 4, true);
   textureCache.set(key, { map: tex, bumpMap: tex });
   return tex;
 }
 
+export function getStadiumAdRibbonTexture(): PBRMapSet {
+  const key = 'stadium_ad_ribbon';
+  const existing = textureCache.get(key);
+  if (existing) return existing;
+
+  const W = 1024;
+  const H = 128;
+  const [c, ctx] = makeCanvas(W, H);
+  const [ec, ectx] = makeCanvas(W, H);
+
+  ctx.fillStyle = '#060b19';
+  ctx.fillRect(0, 0, W, H);
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, W, H);
+
+  // Subtle LED pixel scanlines
+  for (let y = 0; y < H; y += 6) {
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    ctx.fillRect(0, y, W, 2);
+  }
+
+  // Top & bottom dual team LED trim bars
+  const gradTop = ctx.createLinearGradient(0, 0, W, 0);
+  gradTop.addColorStop(0, '#0284c7');
+  gradTop.addColorStop(0.5, '#38bdf8');
+  gradTop.addColorStop(1, '#fb923c');
+  ctx.fillStyle = gradTop;
+  ctx.fillRect(0, 0, W, 10);
+  ctx.fillRect(0, H - 10, W, 10);
+  ectx.fillStyle = gradTop;
+  ectx.fillRect(0, 0, W, 10);
+  ectx.fillRect(0, H - 10, W, 10);
+
+  // Angled glowing team chevrons
+  for (let i = 0; i < 6; i++) {
+    const x = 40 + i * 170;
+    const col = i % 2 === 0 ? '#38bdf8' : '#fb923c';
+    for (const target of [ctx, ectx]) {
+      target.fillStyle = col;
+      target.beginPath();
+      target.moveTo(x, 22);
+      target.lineTo(x + 22, 22);
+      target.lineTo(x + 42, H * 0.5);
+      target.lineTo(x + 22, H - 22);
+      target.lineTo(x, H - 22);
+      target.lineTo(x + 20, H * 0.5);
+      target.closePath();
+      target.fill();
+    }
+  }
+
+  // Bold LED typography
+  const text = 'TURBO STRIKE   ◆   CHAMPIONS FIELD   ◆   SHELLSHOCK GP   ◆   LIVE';
+  ctx.font = 'italic 900 36px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillText(text, W * 0.5, H * 0.5 + 2);
+
+  ectx.font = 'italic 900 36px "Segoe UI", Arial, sans-serif';
+  ectx.textAlign = 'center';
+  ectx.textBaseline = 'middle';
+  ectx.fillStyle = '#e0f2fe';
+  ectx.fillText(text, W * 0.5, H * 0.5 + 2);
+
+  const map = finalizeTex(c, 4, 1, true);
+  const emissiveMap = finalizeTex(ec, 4, 1, true);
+  const set: PBRMapSet = { map, bumpMap: map, emissiveMap };
+  textureCache.set(key, set);
+  return set;
+}
+
 export function getSoccarBallTextures(): PBRMapSet {
-  const key = 'soccar_ball';
+  const key = 'soccar_ball_tech';
   const existing = textureCache.get(key);
   if (existing) return existing;
 
@@ -1925,26 +1997,29 @@ export function getSoccarBallTextures(): PBRMapSet {
   const [c, ctx] = makeCanvas(W, H);
   const [bc, bctx] = makeCanvas(W, H);
   const [rc, rctx] = makeCanvas(W, H);
+  const [ec, ectx] = makeCanvas(W, H);
 
-  // Off-white thermally-bonded match leather base
-  ctx.fillStyle = '#f1f5f9';
+  // Brushed metallic titanium armored core base
+  ctx.fillStyle = '#cbd5e1';
   ctx.fillRect(0, 0, W, H);
-  bctx.fillStyle = '#c4c4c4';
+  bctx.fillStyle = '#b8b8b8';
   bctx.fillRect(0, 0, W, H);
-  rctx.fillStyle = '#484848';
+  rctx.fillStyle = '#383838';
   rctx.fillRect(0, 0, W, H);
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, W, H);
 
-  // Fine pebble grain leather micro-bump across whole sphere
-  for (let i = 0; i < 18000; i++) {
+  // Fine brushed titanium anisotropic streaks across whole sphere
+  for (let i = 0; i < 6500; i++) {
     const x = rng() * W;
     const y = rng() * H;
-    bctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,60,0.22)';
-    bctx.fillRect(x, y, 2, 2);
-    ctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.03)';
-    ctx.fillRect(x, y, 2, 2);
+    const len = 10 + rng() * 34;
+    ctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
+    ctx.fillRect(x, y, len, 1.5);
+    bctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.14)' : 'rgba(70,70,70,0.14)';
+    bctx.fillRect(x, y, len, 1.5);
   }
 
-  // 32-panel stitched hexagon/pentagon geometry
   const drawPoly = (target: CanvasRenderingContext2D, cx: number, cy: number, r: number, sides = 6) => {
     target.beginPath();
     for (let i = 0; i < sides; i++) {
@@ -1957,52 +2032,114 @@ export function getSoccarBallTextures(): PBRMapSet {
     target.closePath();
   };
 
+  // Futuristic armored hex/pentagon panels with glowing tech seams & LED core nodes
   for (let row = 0; row < 7; row++) {
     for (let col = 0; col < 12; col++) {
       const cx = col * 92 + (row % 2 === 0 ? 46 : 0);
       const cy = row * 80 + 32;
       const dark = (row + col) % 3 === 0;
+      const mid = (row + col) % 3 === 1;
+
+      drawPoly(ctx, cx, cy, 42, 6);
       if (dark) {
-        drawPoly(ctx, cx, cy, 42, 6);
-        ctx.fillStyle = '#0f172a';
+        const g = ctx.createRadialGradient(cx, cy, 6, cx, cy, 42);
+        g.addColorStop(0, '#334155');
+        g.addColorStop(1, '#1e293b');
+        ctx.fillStyle = g;
         ctx.fill();
         drawPoly(rctx, cx, cy, 42, 6);
-        rctx.fillStyle = '#5c5c5c';
+        rctx.fillStyle = '#525252';
+        rctx.fill();
+      } else if (mid) {
+        ctx.fillStyle = '#64748b';
+        ctx.fill();
+        drawPoly(rctx, cx, cy, 42, 6);
+        rctx.fillStyle = '#323232';
+        rctx.fill();
+      } else {
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fill();
+        drawPoly(rctx, cx, cy, 42, 6);
+        rctx.fillStyle = '#242424';
         rctx.fill();
       }
-      // Deep stitched seam groove
+
+      // Recessed dark armored seam + bright glowing white tech trace
       drawPoly(ctx, cx, cy, 42, 6);
-      ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 7;
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 8;
       ctx.stroke();
-      ctx.strokeStyle = 'rgba(226,232,240,0.45)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 6]);
+
+      drawPoly(ctx, cx, cy, 42, 6);
+      ctx.strokeStyle = 'rgba(248,250,252,0.85)';
+      ctx.lineWidth = 2.5;
       ctx.stroke();
-      ctx.setLineDash([]);
+
+      drawPoly(ectx, cx, cy, 42, 6);
+      ectx.strokeStyle = 'rgba(255,255,255,0.68)';
+      ectx.lineWidth = 3;
+      ectx.stroke();
 
       drawPoly(bctx, cx, cy, 42, 6);
       bctx.strokeStyle = '#181818';
       bctx.lineWidth = 10;
       bctx.stroke();
 
-      drawPoly(rctx, cx, cy, 42, 6);
-      rctx.strokeStyle = '#e0e0e0';
-      rctx.lineWidth = 10;
-      rctx.stroke();
+      // Corner metallic rivets
+      for (let i = 0; i < 6; i++) {
+        const ang = (i * Math.PI * 2) / 6;
+        const rx = cx + 33 * Math.cos(ang);
+        const ry = cy + 33 * Math.sin(ang);
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        bctx.fillStyle = '#f0f0f0';
+        bctx.beginPath();
+        bctx.arc(rx, ry, 2.6, 0, Math.PI * 2);
+        bctx.fill();
+      }
+
+      // Glowing circular LED tech-core node inside dark armor plates
+      if (dark) {
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ectx.strokeStyle = '#ffffff';
+        ectx.lineWidth = 4;
+        ectx.beginPath();
+        ectx.arc(cx, cy, 12, 0, Math.PI * 2);
+        ectx.stroke();
+
+        ectx.fillStyle = '#ffffff';
+        ectx.beginPath();
+        ectx.arc(cx, cy, 5.5, 0, Math.PI * 2);
+        ectx.fill();
+      }
     }
   }
 
-  // Sleek metallic silver-cyan equator tracking band (easy high-speed spin read!)
-  ctx.fillStyle = 'rgba(56,189,248,0.88)';
-  ctx.fillRect(0, H * 0.5 - 6, W, 12);
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(0, H * 0.5 - 2, W, 4);
+  // Glowing metallic equatorial tracking ring for crisp high-speed spin read!
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, H * 0.5 - 10, W, 20);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, H * 0.5 - 4, W, 8);
+  ectx.fillStyle = '#ffffff';
+  ectx.fillRect(0, H * 0.5 - 4.5, W, 9);
 
   const set: PBRMapSet = {
     map: finalizeTex(c, 1, 1, true),
     bumpMap: finalizeTex(bc, 1, 1, false),
     roughnessMap: finalizeTex(rc, 1, 1, false),
+    emissiveMap: finalizeTex(ec, 1, 1, true),
   };
   textureCache.set(key, set);
   return set;

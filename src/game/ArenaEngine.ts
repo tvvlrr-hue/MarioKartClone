@@ -16,14 +16,134 @@ import {
   GOAL_DEPTH,
   GOAL_H,
   GOAL_HALF_W,
+  WALL_CURVE_R,
   buildArenaScene,
   getArenaTheme,
 } from '../rendering/ArenaBuilder';
 import type { NetArenaCarState, NetArenaState } from '../net/MultiplayerManager';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
+import { PostFXPipeline } from '../rendering/PostFX';
 import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
 import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
+
+/** Fixed-size additive ribbon trail (zero per-frame geometry allocations). */
+class RibbonTrail {
+  public readonly mesh: THREE.Mesh;
+  private readonly geo: THREE.BufferGeometry;
+  private readonly mat: THREE.MeshBasicMaterial;
+  private readonly maxPts: number;
+  private readonly halfWidth: number;
+  private readonly positions: Float32Array;
+  private readonly colors: Float32Array;
+  private readonly pts: THREE.Vector3[] = [];
+  private readonly baseColor = new THREE.Color(0xffffff);
+  private readonly tmpSide = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly camUp = new THREE.Vector3();
+
+  constructor(maxPts = 18, halfWidth = 0.75, colorHex = 0xffffff, opacity = 0.7) {
+    this.maxPts = maxPts;
+    this.halfWidth = halfWidth;
+    this.baseColor.setHex(colorHex);
+    this.positions = new Float32Array(maxPts * 2 * 3);
+    this.colors = new Float32Array(maxPts * 2 * 3);
+    const indices: number[] = [];
+    for (let i = 0; i < maxPts - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
+    this.geo.setIndex(indices);
+    this.mat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.mesh = new THREE.Mesh(this.geo, this.mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+  }
+
+  public setColor(hex: number): void {
+    this.baseColor.setHex(hex);
+  }
+
+  public reset(): void {
+    this.pts.length = 0;
+    this.mesh.visible = false;
+  }
+
+  public push(pos: THREE.Vector3, active: boolean, camPos?: THREE.Vector3): void {
+    if (active) {
+      this.pts.unshift(pos.clone());
+      if (this.pts.length > this.maxPts) this.pts.pop();
+    } else if (this.pts.length > 0) {
+      this.pts.pop();
+    }
+    const n = this.pts.length;
+    if (n < 2) {
+      this.mesh.visible = false;
+      return;
+    }
+    this.mesh.visible = true;
+    for (let i = 0; i < this.maxPts; i++) {
+      const idx = Math.min(i, n - 1);
+      const p = this.pts[idx];
+      const next = this.pts[Math.min(idx + 1, n - 1)];
+      const prev = this.pts[Math.max(idx - 1, 0)];
+      this.tmpDir.subVectors(prev, next);
+      if (this.tmpDir.lengthSq() < 0.0001) this.tmpDir.set(0, 0, 1);
+      else this.tmpDir.normalize();
+
+      if (camPos) {
+        this.camUp.subVectors(camPos, p).normalize();
+        this.tmpSide.crossVectors(this.tmpDir, this.camUp);
+      } else {
+        this.tmpSide.crossVectors(this.tmpDir, this.tmpUp);
+      }
+      if (this.tmpSide.lengthSq() < 0.0001) this.tmpSide.set(1, 0, 0);
+      else this.tmpSide.normalize();
+
+      const t = 1 - i / Math.max(1, n - 1);
+      const w = this.halfWidth * t;
+      const v0 = i * 6;
+      this.positions[v0] = p.x + this.tmpSide.x * w;
+      this.positions[v0 + 1] = p.y + this.tmpSide.y * w;
+      this.positions[v0 + 2] = p.z + this.tmpSide.z * w;
+      this.positions[v0 + 3] = p.x - this.tmpSide.x * w;
+      this.positions[v0 + 4] = p.y - this.tmpSide.y * w;
+      this.positions[v0 + 5] = p.z - this.tmpSide.z * w;
+
+      const fade = i < n ? t * t : 0;
+      const cr = this.baseColor.r * fade;
+      const cg = this.baseColor.g * fade;
+      const cb = this.baseColor.b * fade;
+      this.colors[v0] = cr;
+      this.colors[v0 + 1] = cg;
+      this.colors[v0 + 2] = cb;
+      this.colors[v0 + 3] = cr;
+      this.colors[v0 + 4] = cg;
+      this.colors[v0 + 5] = cb;
+    }
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.color.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.geo.dispose();
+    this.mat.dispose();
+  }
+}
 
 export type ArenaDifficulty = 'rookie' | 'pro' | 'allstar';
 export type ArenaTeam = 'blue' | 'orange';
@@ -99,6 +219,7 @@ interface ArenaCar {
   netTarget?: NetArenaCarState;
   loadout: Loadout;
   mesh: BuiltKart;
+  trail: RibbonTrail;
   pos: THREE.Vector3;
   vel: THREE.Vector3;
   yaw: number;
@@ -137,10 +258,18 @@ const FIXED_DT = 1 / 60;
 export class ArenaEngine {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private postFX: PostFXPipeline;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private arena: BuiltArena;
   private particles: ParticleSystem;
+  private ballTrail: RibbonTrail;
+  private ballArrow: THREE.Mesh;
+  private supersonicRing: THREE.Mesh;
+  private supersonicRingTimer = 0;
+  private wasLocalSupersonic = false;
+  private goalShockwave: THREE.Mesh;
+  private goalShockwaveTimer = 0;
   private audio: AudioEngine;
   private settings: SettingsStore;
   private config: ArenaConfig;
@@ -235,11 +364,18 @@ export class ArenaEngine {
     applyProceduralEnvironment(this.renderer, this.scene, 'arena');
 
     this.camera = new THREE.PerspectiveCamera(
-      64,
+      70,
       (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
       0.2,
       700
     );
+
+    this.postFX = new PostFXPipeline(this.renderer, this.scene, this.camera, {
+      bloomStrength: 0.4,
+      bloomRadius: 0.52,
+      bloomThreshold: 0.84,
+      enabled: !isUltra && s.graphicsQuality !== 'low',
+    });
 
     // Theme-matched stadium lighting
     this.hemiLight = new THREE.HemisphereLight(td.hemiSky, td.hemiGround, 1.3);
@@ -270,6 +406,36 @@ export class ArenaEngine {
     this.particles = new ParticleSystem(360);
     this.particles.setEnabled(s.particles);
     this.scene.add(this.particles.mesh);
+
+    // Volumetric glowing ball ribbon trail
+    this.ballTrail = new RibbonTrail(20, 2.2, 0xe0f2fe, 0.58);
+    this.scene.add(this.ballTrail.mesh);
+
+    // 3D Floating Ball Direction Chevron (shown when Ball Cam is OFF)
+    const arrowShape = new THREE.ConeGeometry(0.65, 1.85, 4);
+    arrowShape.rotateX(Math.PI * 0.5);
+    this.ballArrow = new THREE.Mesh(
+      arrowShape,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 })
+    );
+    this.ballArrow.visible = false;
+    this.scene.add(this.ballArrow);
+
+    // Supersonic shockwave ring pulse
+    this.supersonicRing = new THREE.Mesh(
+      new THREE.TorusGeometry(2.4, 0.22, 8, 28),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    this.supersonicRing.visible = false;
+    this.scene.add(this.supersonicRing);
+
+    // Expanding translucent goal explosion shockwave sphere
+    this.goalShockwave = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 24, 18),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+    );
+    this.goalShockwave.visible = false;
+    this.scene.add(this.goalShockwave);
 
     this.spawnTeams();
     this.resetKickoff(true);
@@ -310,6 +476,8 @@ export class ArenaEngine {
       const mesh = buildKartMesh(loadout);
       mesh.setTeamRingColor(team === 'blue' ? BLUE_HEX : ORANGE_HEX);
       this.scene.add(mesh.root);
+      const trail = new RibbonTrail(16, 0.72, team === 'blue' ? 0x38bdf8 : 0xfb923c, 0.78);
+      this.scene.add(trail.mesh);
       this.cars.push({
         id,
         name,
@@ -318,6 +486,7 @@ export class ArenaEngine {
         isAI,
         loadout,
         mesh,
+        trail,
         pos: new THREE.Vector3(),
         vel: new THREE.Vector3(),
         yaw: team === 'blue' ? 0 : Math.PI,
@@ -369,9 +538,13 @@ export class ArenaEngine {
   private resetKickoff(initial = false): void {
     this.ballPos.set(0, BALL_RADIUS, 0);
     this.ballVel.set(0, 0, 0);
+    this.ballAngVel.set(0, 0, 0);
     this.ballLastTeam = null;
     this.ballLastTouchedBy = '';
-    this.arena.setBallTeamColor(0xffffff);
+    this.arena.setBallTeamColor(0xe0f2fe);
+    this.ballTrail.reset();
+    this.ballTrail.setColor(0xe0f2fe);
+    this.wasLocalSupersonic = false;
 
     const blueSlots: Array<[number, number, number]> = [
       [0, -48, 0],
@@ -399,6 +572,7 @@ export class ArenaEngine {
       c.flipTimer = 0;
       c.boost = this.config.teamSize === 0 ? 100 : 33;
       c.boosting = false;
+      c.trail.reset();
     }
 
     if (!initial) {
@@ -558,6 +732,7 @@ export class ArenaEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.postFX.setSize(w, h);
   };
 
   public cycleTheme(): ArenaThemeId {
@@ -666,7 +841,9 @@ export class ArenaEngine {
       });
 
       this.updateCamera(frameDt);
-      this.renderer.render(this.scene, this.camera);
+      const isSupersonic = local.vel.length() >= 55;
+      this.postFX.setOptics(isSupersonic || this.camTrauma > 0.2 ? 0.0032 : 0.0005, 0.13);
+      this.postFX.render();
       this.emitHUD();
 
       this.rafId = requestAnimationFrame(this.loop);
@@ -889,10 +1066,30 @@ export class ArenaEngine {
       }
     }
 
-    // Sync world pickups & visuals
+    // Sync world pickups, visuals, trails & 3D Jumbotrons
     this.arena.update(this.elapsedClock, dt);
     this.particles.update(dt);
     this.syncMeshes(dt);
+
+    const ballSpeed = this.ballVel.length();
+    this.ballTrail.push(this.ballPos, ballSpeed > 20, this.camera.position);
+
+    // Expanding goal explosion shockwave sphere
+    if (this.goalShockwaveTimer > 0) {
+      this.goalShockwaveTimer = Math.max(0, this.goalShockwaveTimer - dt / 0.35);
+      const prog = 1 - this.goalShockwaveTimer / 0.85;
+      const sc = 2 + prog * 66;
+      this.goalShockwave.scale.setScalar(sc);
+      const gm = this.goalShockwave.material as THREE.MeshBasicMaterial;
+      gm.opacity = Math.max(0, (1 - prog) * 0.45);
+      this.goalShockwave.visible = this.goalShockwaveTimer > 0;
+    }
+
+    const sSec = Math.max(0, Math.floor(this.timeRemaining));
+    const clockStr = this.config.teamSize === 0
+      ? 'FREE PLAY'
+      : `${this.overtime ? '+' : ''}${Math.floor(sSec / 60)}:${(sSec % 60).toString().padStart(2, '0')}`;
+    this.arena.updateScoreboard(this.blueScore, this.orangeScore, clockStr);
 
     const local = this.cars.find((c) => c.isLocal)!;
     this.audio.updateEngine(local.vel.length() / 56, local.boosting, local.powersliding, false);
@@ -1026,6 +1223,34 @@ export class ArenaEngine {
   }
 
   private clampCarInsideArena(car: ArenaCar): void {
+    // Curved-ramp smooth floor-to-wall climbing (before hermetic clamps!)
+    const horizSpeed = Math.hypot(car.vel.x, car.vel.z);
+    if (horizSpeed > 18 && car.pos.y < WALL_CURVE_R + 1.5) {
+      const rampX = Math.abs(car.pos.x) > ARENA_HALF_W - WALL_CURVE_R;
+      const movingOutX = rampX && Math.sign(car.vel.x) === Math.sign(car.pos.x) && Math.abs(car.vel.x) > 8;
+      const inGoalMouth = Math.abs(car.pos.x) < GOAL_HALF_W - 1.2 && car.pos.y < GOAL_H;
+      const rampZ = !inGoalMouth && Math.abs(car.pos.z) > ARENA_HALF_L - WALL_CURVE_R;
+      const movingOutZ = rampZ && Math.sign(car.vel.z) === Math.sign(car.pos.z) && Math.abs(car.vel.z) > 8;
+
+      if (movingOutX) {
+        const distIn = Math.abs(car.pos.x) - (ARENA_HALF_W - WALL_CURVE_R);
+        const factor = Math.max(0, Math.min(1, distIn / WALL_CURVE_R));
+        const lift = Math.abs(car.vel.x) * (0.28 + factor * 0.42);
+        car.vel.y = Math.max(car.vel.y, lift);
+        car.vel.x *= 0.88;
+        car.roll = -Math.sign(car.pos.x) * factor * 0.72;
+        car.grounded = false;
+      } else if (movingOutZ) {
+        const distIn = Math.abs(car.pos.z) - (ARENA_HALF_L - WALL_CURVE_R);
+        const factor = Math.max(0, Math.min(1, distIn / WALL_CURVE_R));
+        const lift = Math.abs(car.vel.z) * (0.28 + factor * 0.42);
+        car.vel.y = Math.max(car.vel.y, lift);
+        car.vel.z *= 0.88;
+        car.pitch = -Math.sign(car.pos.z) * Math.sign(Math.cos(car.yaw) || 1) * factor * 0.55;
+        car.grounded = false;
+      }
+    }
+
     // Floor & ceiling
     if (car.pos.y <= 0.1) {
       car.pos.y = 0.1;
@@ -1192,8 +1417,10 @@ export class ArenaEngine {
 
         this.ballLastTeam = car.team;
         this.ballLastTouchedBy = car.name;
-        this.arena.setBallTeamColor(car.team === 'blue' ? BLUE_HEX : ORANGE_HEX);
-        this.particles.burst(this.ballPos, car.team === 'blue' ? BLUE_HEX : ORANGE_HEX, 10, 12, 0.85);
+        const tCol = car.team === 'blue' ? BLUE_HEX : ORANGE_HEX;
+        this.arena.setBallTeamColor(tCol);
+        this.ballTrail.setColor(tCol);
+        this.particles.burst(this.ballPos, tCol, 12, 14, 0.9);
         this.audio.playBallHit(Math.min(1.2, shotPower / 42));
         if (car.isLocal) {
           this.camTrauma = Math.min(1, this.camTrauma + 0.35);
@@ -1227,6 +1454,16 @@ export class ArenaEngine {
     this.goalSub = `${this.ballLastTouchedBy || (scoringTeam === 'blue' ? 'BLUE' : 'ORANGE')} · ${shotKmh} KM/H`;
     this.goalPauseTimer = 2.4;
     this.camTrauma = 1.0;
+
+    // Expanding goal explosion shockwave sphere & stadium interior LED flash!
+    this.arena.triggerGoalFlash(col);
+    this.goalShockwave.position.copy(this.ballPos);
+    this.goalShockwave.scale.setScalar(2);
+    const gm = this.goalShockwave.material as THREE.MeshBasicMaterial;
+    gm.color.setHex(col);
+    gm.opacity = 0.5;
+    this.goalShockwave.visible = true;
+    this.goalShockwaveTimer = 0.85;
 
     // Massive celebratory goal explosion knocking cars away!
     this.particles.burst(this.ballPos, col, 48, 32, 1.9);
@@ -1286,12 +1523,64 @@ export class ArenaEngine {
         0,
         car.roll + flipAngle * car.flipAxisZ
       );
+      const spd = car.vel.length();
+      const supersonic = spd >= 55;
       car.mesh.setWheelAnim(car.visualSteer, car.wheelSpin);
-      car.mesh.setBoostFlame(car.boosting ? 1.1 : 0, car.team === 'blue' ? 0x38bdf8 : 0xff8800);
-      car.mesh.setWindSpeed(car.vel.length(), this.elapsedClock);
+      car.mesh.setBoostFlame(car.boosting || supersonic ? 1.2 : 0, car.team === 'blue' ? 0x38bdf8 : 0xff8800);
+      car.mesh.setWindSpeed(spd, this.elapsedClock);
       car.mesh.shadowDisc.position.y = -car.pos.y + 0.08;
       car.mesh.shadowDisc.scale.setScalar(Math.max(0.35, 1 - car.pos.y * 0.03));
       car.mesh.teamRing.position.y = -car.pos.y + 0.1;
+
+      // Smooth volumetric thruster ribbon trail behind each car
+      const tailPos = car.pos.clone();
+      tailPos.x -= Math.sin(car.yaw) * 2.15;
+      tailPos.z -= Math.cos(car.yaw) * 2.15;
+      tailPos.y += 0.72;
+      car.trail.push(tailPos, car.boosting || supersonic, this.camera.position);
+
+      // Dual supersonic tire sparks on turf
+      if (supersonic && car.grounded && Math.random() < 0.65) {
+        const rightX = Math.cos(car.yaw);
+        const rightZ = -Math.sin(car.yaw);
+        for (const s of [-0.95, 0.95]) {
+          const spPos = new THREE.Vector3(
+            car.pos.x - Math.sin(car.yaw) * 1.4 + rightX * s,
+            0.22,
+            car.pos.z - Math.cos(car.yaw) * 1.4 + rightZ * s
+          );
+          this.particles.spawn({ pos: spPos, color: car.team === 'blue' ? BLUE_HEX : ORANGE_HEX, size: 0.42, maxAge: 0.22, gravity: 4 });
+        }
+      }
+
+      if (car.isLocal) {
+        if (supersonic && !this.wasLocalSupersonic) {
+          this.supersonicRingTimer = 0.42;
+          this.supersonicRing.position.copy(car.pos).add(new THREE.Vector3(0, 1.0, 0));
+          this.supersonicRing.rotation.set(0, car.yaw, 0);
+          this.supersonicRing.scale.setScalar(0.8);
+          this.supersonicRing.visible = true;
+          this.camTrauma = Math.min(1, this.camTrauma + 0.18);
+        }
+        this.wasLocalSupersonic = supersonic;
+
+        // 3D Floating Ball Direction Chevron (when Ball Cam is OFF)
+        if (!this.ballCam) {
+          this.ballArrow.visible = true;
+          this.ballArrow.position.set(car.pos.x, car.pos.y + 3.6, car.pos.z);
+          this.ballArrow.lookAt(this.ballPos);
+        } else {
+          this.ballArrow.visible = false;
+        }
+      }
+    }
+
+    if (this.supersonicRingTimer > 0) {
+      this.supersonicRingTimer = Math.max(0, this.supersonicRingTimer - dt);
+      const t = 1 - this.supersonicRingTimer / 0.42;
+      this.supersonicRing.scale.setScalar(0.8 + t * 3.8);
+      (this.supersonicRing.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.72;
+      if (this.supersonicRingTimer === 0) this.supersonicRing.visible = false;
     }
   }
 
@@ -1307,13 +1596,13 @@ export class ArenaEngine {
       toBall.y = 0;
       if (toBall.lengthSq() < 1) toBall.set(Math.sin(local.yaw), 0, Math.cos(local.yaw));
       toBall.normalize();
-      desiredPos = local.pos.clone().addScaledVector(toBall, -13.5);
-      desiredPos.y = Math.max(4.6, local.pos.y + 5.6);
-      desiredLook = this.ballPos.clone().lerp(local.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), 0.25);
+      desiredPos = local.pos.clone().addScaledVector(toBall, -15.2);
+      desiredPos.y = Math.max(5.0, local.pos.y + 6.0);
+      desiredLook = this.ballPos.clone().lerp(local.pos.clone().add(new THREE.Vector3(0, 2.2, 0)), 0.22);
     } else {
       const back = new THREE.Vector3(-Math.sin(local.yaw), 0, -Math.cos(local.yaw));
-      desiredPos = local.pos.clone().addScaledVector(back, 11.5);
-      desiredPos.y = local.pos.y + 4.8;
+      desiredPos = local.pos.clone().addScaledVector(back, 12.6);
+      desiredPos.y = local.pos.y + 5.1;
       desiredLook = local.pos.clone().add(new THREE.Vector3(Math.sin(local.yaw) * 10, 2.2, Math.cos(local.yaw) * 10));
     }
 
@@ -1334,7 +1623,7 @@ export class ArenaEngine {
     }
     this.camera.lookAt(this.camLook);
 
-    const targetFov = local.boosting ? 76 : 64;
+    const targetFov = local.boosting || local.vel.length() >= 55 ? 80 : 70;
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
     this.camera.updateProjectionMatrix();
   }
@@ -1377,6 +1666,9 @@ export class ArenaEngine {
     window.removeEventListener('resize', this.onResize);
     this.audio.stopEngine();
     this.audio.setMusicOverride(null);
+    this.ballTrail.dispose();
+    for (const c of this.cars) c.trail.dispose();
+    this.postFX.dispose();
     this.arena.dispose();
     this.particles.dispose();
     this.renderer.dispose();
