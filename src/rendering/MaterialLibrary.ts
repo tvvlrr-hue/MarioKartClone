@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { logger } from '../debug/Logger';
 import { TrackDef } from '../data/tracks';
 
-export type EnvTheme = 'studio' | 'sunburst' | 'neon' | 'magma' | 'rainbow' | 'arena';
+export type EnvTheme = 'studio' | 'sunburst' | 'farm' | 'underwater' | 'snow' | 'haunted' | 'neon' | 'magma' | 'rainbow' | 'arena';
 
 export interface PBRMapSet {
   map: THREE.CanvasTexture;
@@ -60,6 +60,26 @@ export function applyProceduralEnvironment(
       grad.addColorStop(0.48, '#e0f2fe');
       grad.addColorStop(0.55, '#4ade80');
       grad.addColorStop(1, '#166534');
+    } else if (theme === 'farm') {
+      grad.addColorStop(0, '#0ea5e9');
+      grad.addColorStop(0.48, '#fef3c7');
+      grad.addColorStop(0.56, '#eab308');
+      grad.addColorStop(1, '#15803d');
+    } else if (theme === 'underwater') {
+      grad.addColorStop(0, '#0369a1');
+      grad.addColorStop(0.48, '#22d3ee');
+      grad.addColorStop(0.58, '#0e7490');
+      grad.addColorStop(1, '#083344');
+    } else if (theme === 'snow') {
+      grad.addColorStop(0, '#1e3a8a');
+      grad.addColorStop(0.48, '#f0f9ff');
+      grad.addColorStop(0.58, '#cbd5e1');
+      grad.addColorStop(1, '#64748b');
+    } else if (theme === 'haunted') {
+      grad.addColorStop(0, '#090418');
+      grad.addColorStop(0.45, '#6b21a8');
+      grad.addColorStop(0.56, '#1e1b4b');
+      grad.addColorStop(1, '#020617');
     } else if (theme === 'neon') {
       grad.addColorStop(0, '#09021f');
       grad.addColorStop(0.45, '#ec4899');
@@ -288,83 +308,189 @@ export function getRoadPBRTextures(track: TrackDef): PBRMapSet {
   rctx.fillStyle = track.theme === 'neon' ? '#606060' : track.theme === 'rainbow' ? '#404040' : '#c8c8c8';
   rctx.fillRect(0, 0, 512, 512);
 
-  if (track.theme === 'rainbow') {
-    const grad = ctx.createLinearGradient(0, 0, 512, 0);
-    grad.addColorStop(0.0, '#ff3366');
-    grad.addColorStop(0.18, '#ff9900');
-    grad.addColorStop(0.35, '#ffe600');
-    grad.addColorStop(0.52, '#33ff77');
-    grad.addColorStop(0.68, '#00e5ff');
-    grad.addColorStop(0.84, '#6b4dff');
-    grad.addColorStop(1.0, '#ff4fd8');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 512);
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
-    ctx.lineWidth = 4;
-    for (let y = 0; y < 512; y += 64) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(512, y);
-      ctx.stroke();
-      bctx.fillStyle = '#404040';
-      bctx.fillRect(0, y - 2, 512, 4);
-    }
-    for (let i = 0; i < 65; i++) {
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.fillRect(Math.random() * 512, Math.random() * 512, 6, 6);
-    }
-  } else {
-    ctx.fillStyle = track.roadBaseColor;
-    ctx.fillRect(0, 0, 512, 512);
-
-    // Subtle darkened racing-line tire wear tracks
-    ctx.fillStyle = 'rgba(0,0,0,0.12)';
-    ctx.fillRect(108, 0, 54, 512);
-    ctx.fillRect(350, 0, 54, 512);
-    rctx.fillStyle = track.theme === 'neon' ? '#383838' : '#8e8e8e';
-    rctx.fillRect(108, 0, 54, 512);
-    rctx.fillRect(350, 0, 54, 512);
-
-    // Multi-scale aggregate grit + bump micro-detail
-    for (let i = 0; i < 3600; i++) {
-      const x = Math.random() * 512;
-      const y = Math.random() * 512;
-      const light = Math.random() > 0.5;
-      ctx.fillStyle = light ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.1)';
-      ctx.fillRect(x, y, 2, 3);
-      bctx.fillStyle = light ? '#b0b0b0' : '#4a4a4a';
-      bctx.fillRect(x, y, 2, 2);
-    }
-
-    // Center dashed stripe
-    ctx.fillStyle = track.roadStripeColor;
-    ctx.fillRect(248, 32, 16, 180);
-    ctx.fillRect(248, 290, 16, 180);
-
-    // Outer edge lines
-    ctx.fillStyle = track.theme === 'neon' ? '#ec4899' : 'rgba(255,255,255,0.78)';
-    ctx.fillRect(20, 0, 12, 512);
-    ctx.fillRect(480, 0, 12, 512);
-
-    // Wet/glossy puddle patches on Neon Skyline
-    if (track.theme === 'neon') {
-      ctx.strokeStyle = 'rgba(0,245,255,0.3)';
-      ctx.lineWidth = 3;
+    if (track.theme === 'rainbow') {
+      const grad = ctx.createLinearGradient(0, 0, 512, 0);
+      grad.addColorStop(0.0, '#ff3366');
+      grad.addColorStop(0.18, '#ff9900');
+      grad.addColorStop(0.35, '#ffe600');
+      grad.addColorStop(0.52, '#33ff77');
+      grad.addColorStop(0.68, '#00e5ff');
+      grad.addColorStop(0.84, '#6b4dff');
+      grad.addColorStop(1.0, '#ff4fd8');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 512);
+      ctx.strokeStyle = 'rgba(255,255,255,0.52)';
+      ctx.lineWidth = 4;
       for (let y = 0; y < 512; y += 64) {
         ctx.beginPath();
         ctx.moveTo(0, y);
         ctx.lineTo(512, y);
         ctx.stroke();
+        bctx.fillStyle = '#383838';
+        bctx.fillRect(0, y - 2, 512, 4);
       }
-      for (let i = 0; i < 6; i++) {
-        rctx.fillStyle = '#181818';
-        rctx.beginPath();
-        rctx.ellipse(Math.random() * 512, Math.random() * 512, 48, 26, Math.random(), 0, Math.PI * 2);
-        rctx.fill();
+      for (let i = 0; i < 90; i++) {
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.fillRect(Math.random() * 512, Math.random() * 512, 6, 6);
+      }
+    } else if (track.theme === 'farm') {
+      // Sunlit country packed dirt road with soft grass edges & tire ruts
+      ctx.fillStyle = '#b47431';
+      ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 4200; i++) {
+        const x = Math.random() * 512;
+        const y = Math.random() * 512;
+        const l = Math.random() > 0.5;
+        ctx.fillStyle = l ? 'rgba(254,243,199,0.12)' : 'rgba(69,26,3,0.14)';
+        ctx.fillRect(x, y, 3, 3);
+        bctx.fillStyle = l ? '#b8b8b8' : '#4a4a4a';
+        bctx.fillRect(x, y, 3, 3);
+      }
+      // Subtle wheel tracks
+      ctx.fillStyle = 'rgba(92,50,12,0.28)';
+      ctx.fillRect(100, 0, 68, 512);
+      ctx.fillRect(344, 0, 68, 512);
+      // Grassy shoulder trim
+      ctx.fillStyle = '#4d7c0f';
+      ctx.fillRect(0, 0, 26, 512);
+      ctx.fillRect(486, 0, 26, 512);
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(250, 40, 12, 160);
+      ctx.fillRect(250, 300, 12, 160);
+    } else if (track.theme === 'underwater') {
+      // Reef sandstone road with glowing water caustic webbing!
+      ctx.fillStyle = '#0c6b85';
+      ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 38; i++) {
+        const x = Math.random() * 512;
+        const y = Math.random() * 512;
+        const r = 24 + Math.random() * 44;
+        ctx.strokeStyle = 'rgba(165,243,252,0.42)';
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.ellipse(x, y, r, r * 0.65, Math.random() * Math.PI, 0, Math.PI * 2);
+        ctx.stroke();
+        bctx.strokeStyle = '#c8c8c8';
+        bctx.lineWidth = 4;
+        bctx.beginPath();
+        bctx.ellipse(x, y, r, r * 0.65, 0, 0, Math.PI * 2);
+        bctx.stroke();
+      }
+      ctx.fillStyle = '#67e8f9';
+      ctx.fillRect(18, 0, 14, 512);
+      ctx.fillRect(480, 0, 14, 512);
+      ctx.fillStyle = 'rgba(224,242,254,0.8)';
+      ctx.fillRect(248, 32, 16, 175);
+      ctx.fillRect(248, 290, 16, 175);
+      rctx.fillStyle = '#404040';
+      rctx.fillRect(0, 0, 512, 512);
+    } else if (track.theme === 'haunted') {
+      // Wet moonlit gothic cobblestone blocks
+      ctx.fillStyle = '#1e1b2e';
+      ctx.fillRect(0, 0, 512, 512);
+      bctx.fillStyle = '#202020';
+      bctx.fillRect(0, 0, 512, 512);
+      for (let row = 0; row < 16; row++) {
+        const y = row * 32;
+        const offset = (row % 2) * 24;
+        for (let col = -1; col < 12; col++) {
+          const x = col * 48 + offset;
+          const shade = 48 + Math.floor(Math.random() * 28);
+          ctx.fillStyle = `rgb(${shade},${shade + 2},${shade + 18})`;
+          ctx.fillRect(x + 2, y + 2, 44, 28);
+          bctx.fillStyle = '#b4b4b4';
+          bctx.fillRect(x + 3, y + 3, 42, 26);
+        }
+      }
+      ctx.fillStyle = '#c084fc';
+      ctx.fillRect(18, 0, 10, 512);
+      ctx.fillRect(484, 0, 10, 512);
+      ctx.fillStyle = '#fb923c';
+      ctx.fillRect(250, 32, 12, 165);
+      ctx.fillRect(250, 292, 12, 165);
+      rctx.fillStyle = '#4c4c4c';
+      rctx.fillRect(0, 0, 512, 512);
+    } else if (track.theme === 'snow') {
+      // Frosted packed alpine road with icy specular tire tracks
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 3800; i++) {
+        const x = Math.random() * 512;
+        const y = Math.random() * 512;
+        const w = Math.random() > 0.35;
+        ctx.fillStyle = w ? 'rgba(240,249,255,0.28)' : 'rgba(51,65,85,0.16)';
+        ctx.fillRect(x, y, 3, 3);
+        bctx.fillStyle = w ? '#c4c4c4' : '#585858';
+        bctx.fillRect(x, y, 2, 2);
+      }
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, 32, 512);
+      ctx.fillRect(480, 0, 32, 512);
+      ctx.fillStyle = '#bae6fd';
+      ctx.fillRect(110, 0, 48, 512);
+      ctx.fillRect(354, 0, 48, 512);
+      rctx.fillStyle = '#505050';
+      rctx.fillRect(110, 0, 48, 512);
+      rctx.fillRect(354, 0, 48, 512);
+      ctx.fillStyle = '#0284c7';
+      ctx.fillRect(248, 30, 16, 175);
+      ctx.fillRect(248, 290, 16, 175);
+    } else {
+      ctx.fillStyle = track.roadBaseColor;
+      ctx.fillRect(0, 0, 512, 512);
+      ctx.fillStyle = 'rgba(0,0,0,0.12)';
+      ctx.fillRect(108, 0, 54, 512);
+      ctx.fillRect(350, 0, 54, 512);
+      rctx.fillStyle = track.theme === 'neon' ? '#383838' : '#8e8e8e';
+      rctx.fillRect(108, 0, 54, 512);
+      rctx.fillRect(350, 0, 54, 512);
+
+      for (let i = 0; i < 4200; i++) {
+        const x = Math.random() * 512;
+        const y = Math.random() * 512;
+        const light = Math.random() > 0.5;
+        ctx.fillStyle = light ? 'rgba(255,255,255,0.065)' : 'rgba(0,0,0,0.11)';
+        ctx.fillRect(x, y, 2, 3);
+        bctx.fillStyle = light ? '#b8b8b8' : '#424242';
+        bctx.fillRect(x, y, 2, 2);
+      }
+
+      if (track.theme === 'magma') {
+        // Volcanic obsidian brick seams + glowing ember cracks
+        ctx.strokeStyle = 'rgba(249,115,22,0.42)';
+        ctx.lineWidth = 3;
+        for (let y = 0; y < 512; y += 64) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(512, y);
+          ctx.stroke();
+        }
+      }
+
+      ctx.fillStyle = track.roadStripeColor;
+      ctx.fillRect(248, 32, 16, 180);
+      ctx.fillRect(248, 290, 16, 180);
+      ctx.fillStyle = track.theme === 'neon' ? '#ec4899' : 'rgba(255,255,255,0.78)';
+      ctx.fillRect(20, 0, 12, 512);
+      ctx.fillRect(480, 0, 12, 512);
+
+      if (track.theme === 'neon') {
+        ctx.strokeStyle = 'rgba(0,245,255,0.32)';
+        ctx.lineWidth = 3;
+        for (let y = 0; y < 512; y += 64) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(512, y);
+          ctx.stroke();
+        }
+        for (let i = 0; i < 6; i++) {
+          rctx.fillStyle = '#181818';
+          rctx.beginPath();
+          rctx.ellipse(Math.random() * 512, Math.random() * 512, 48, 26, Math.random(), 0, Math.PI * 2);
+          rctx.fill();
+        }
       }
     }
-  }
 
   const map = finalizeTex(c, 1, 1, true);
   const bumpMap = finalizeTex(bc, 1, 1, false);

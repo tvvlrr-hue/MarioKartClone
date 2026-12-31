@@ -8,7 +8,8 @@ export type ItemId =
   | 'star'
   | 'lightning'
   | 'ink'
-  | 'bomb';
+  | 'bomb'
+  | 'predator';
 
 export interface ItemDef {
   id: ItemId;
@@ -24,102 +25,112 @@ export interface ItemDef {
 export const ITEMS: Record<ItemId, ItemDef> = {
   mushroom: {
     id: 'mushroom',
-    name: 'Turbo Mushroom',
-    shortName: 'Shroom',
-    icon: '🍄',
+    name: 'Nitro Overdrive',
+    shortName: 'Nitro',
+    icon: '🔥',
     color: '#ef4444',
     charges: 1,
-    description: 'Instant speed burst + off-road immunity.',
+    description: 'Instant nitro boost + off-road immunity.',
     canTrail: false,
   },
   triple_mushroom: {
     id: 'triple_mushroom',
-    name: 'Triple Mushrooms',
-    shortName: '3x Shroom',
-    icon: '🍄',
+    name: 'Triple Nitro',
+    shortName: '3x Nitro',
+    icon: '🔥',
     color: '#f97316',
     charges: 3,
-    description: 'Three powerful speed bursts on demand.',
+    description: 'Three blazing nitro bursts on demand.',
     canTrail: false,
   },
   green_shell: {
     id: 'green_shell',
-    name: 'Green Shell',
-    shortName: 'Green Shell',
-    icon: '🟢',
+    name: 'Dumb-Fire Rocket',
+    shortName: 'Rocket',
+    icon: '🚀',
     color: '#22c55e',
     charges: 1,
-    description: 'High-speed ricocheting shell.',
+    description: 'High-speed ricocheting combat rocket.',
     canTrail: true,
   },
   red_shell: {
     id: 'red_shell',
-    name: 'Red Shell',
-    shortName: 'Red Shell',
-    icon: '🔴',
+    name: 'Homing Missile',
+    shortName: 'Homing',
+    icon: '🎯',
     color: '#dc2626',
     charges: 1,
-    description: 'Homing shell locks onto the racer ahead.',
+    description: 'Heat-seeking missile locks onto the rival ahead!',
     canTrail: true,
   },
   banana: {
     id: 'banana',
-    name: 'Banana Peel',
-    shortName: 'Banana',
-    icon: '🍌',
+    name: 'Proximity Mine',
+    shortName: 'Mine',
+    icon: '💥',
     color: '#facc15',
     charges: 1,
-    description: 'Drop behind (or toss ahead) to spin out pursuers.',
+    description: 'Armed steel land mine dropped behind your bumper.',
     canTrail: true,
   },
   blue_shell: {
     id: 'blue_shell',
-    name: 'Spiny Crown Shell',
-    shortName: 'Blue Shell',
-    icon: '💠',
+    name: 'Orbital Strike Missile',
+    shortName: 'Orbital',
+    icon: '☄️',
     color: '#0ea5e9',
     charges: 1,
     description: 'Hunts down 1st place and blasts everyone nearby!',
     canTrail: false,
   },
+  predator: {
+    id: 'predator',
+    name: 'Predator Missile',
+    shortName: 'Predator',
+    icon: '🛰️',
+    color: '#10b981',
+    charges: 1,
+    description: 'MW2-style aerial guided missile! Your car auto-drives while you strike!',
+    canTrail: false,
+  },
   star: {
     id: 'star',
-    name: 'Hyper Star',
-    shortName: 'Hyper Star',
+    name: 'Juggernaut Overdrive',
+    shortName: 'Juggernaut',
     icon: '⭐',
     color: '#fbbf24',
     charges: 1,
-    description: 'Invincible speed, rainbow aura, knocks racers aside.',
+    description: 'Invincible rainbow speed — smash rivals aside!',
     canTrail: false,
   },
   lightning: {
     id: 'lightning',
-    name: 'Thunderbolt',
-    shortName: 'Lightning',
+    name: 'EMP Storm',
+    shortName: 'EMP',
     icon: '⚡',
     color: '#fde047',
     charges: 1,
-    description: 'Shrinks and slows every opponent on track!',
+    description: 'Shrinks and disables every opponent on the track!',
     canTrail: false,
   },
   ink: {
     id: 'ink',
-    name: 'Bloop Ink',
-    shortName: 'Bloop Ink',
-    icon: '🦑',
+    name: 'Oil Slick Blind',
+    shortName: 'Oil Slick',
+    icon: '🛢️',
     color: '#1e1b4b',
     charges: 1,
-    description: 'Splats ink across opponents ahead.',
+    description: 'Sprays dark motor oil across rivals ahead.',
     canTrail: false,
   },
   bomb: {
     id: 'bomb',
-    name: 'Blast Bob-omb',
-    shortName: 'Bomb',
+    name: 'Frag Grenade',
+    shortName: 'Grenade',
     icon: '💣',
     color: '#334155',
     charges: 1,
-    description: 'Timed explosive with a huge blast radius.',
+    description: 'Tosses far up the track and explodes in a huge blast!',
     canTrail: false,
   },
 };
@@ -131,45 +142,45 @@ interface WeightedItem {
   weight: number;
 }
 
-// Position-weighted Mario Kart item probability table
 export function rollItemForRank(rank: number, totalRacers: number): ItemId {
   const pct = totalRacers <= 1 ? 0 : (rank - 1) / (totalRacers - 1);
   let table: WeightedItem[];
 
   if (rank === 1) {
     table = [
-      { id: 'banana', weight: 38 },
-      { id: 'green_shell', weight: 34 },
+      { id: 'banana', weight: 34 },
+      { id: 'green_shell', weight: 32 },
       { id: 'mushroom', weight: 16 },
-      { id: 'bomb', weight: 8 },
+      { id: 'bomb', weight: 14 },
       { id: 'red_shell', weight: 4 },
     ];
   } else if (pct <= 0.35) {
     table = [
-      { id: 'red_shell', weight: 28 },
-      { id: 'green_shell', weight: 22 },
-      { id: 'banana', weight: 16 },
-      { id: 'mushroom', weight: 16 },
-      { id: 'bomb', weight: 10 },
-      { id: 'ink', weight: 8 },
+      { id: 'red_shell', weight: 30 },
+      { id: 'green_shell', weight: 20 },
+      { id: 'bomb', weight: 16 },
+      { id: 'banana', weight: 12 },
+      { id: 'mushroom', weight: 12 },
+      { id: 'ink', weight: 6 },
+      { id: 'predator', weight: 4 },
     ];
   } else if (pct <= 0.68) {
     table = [
-      { id: 'triple_mushroom', weight: 22 },
-      { id: 'red_shell', weight: 20 },
-      { id: 'mushroom', weight: 14 },
+      { id: 'red_shell', weight: 22 },
+      { id: 'triple_mushroom', weight: 18 },
+      { id: 'predator', weight: 16 },
       { id: 'bomb', weight: 14 },
-      { id: 'ink', weight: 12 },
       { id: 'star', weight: 10 },
-      { id: 'blue_shell', weight: 8 },
+      { id: 'blue_shell', weight: 10 },
+      { id: 'ink', weight: 10 },
     ];
   } else {
     table = [
-      { id: 'star', weight: 28 },
-      { id: 'triple_mushroom', weight: 26 },
+      { id: 'predator', weight: 26 },
+      { id: 'star', weight: 22 },
+      { id: 'triple_mushroom', weight: 20 },
       { id: 'blue_shell', weight: 18 },
-      { id: 'lightning', weight: 16 },
-      { id: 'red_shell', weight: 12 },
+      { id: 'lightning', weight: 14 },
     ];
   }
 

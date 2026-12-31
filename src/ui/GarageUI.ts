@@ -137,8 +137,8 @@ export class GarageUI {
           <button class="btn btn-sm" data-act="random">🎲 Random</button>
         </div>
         <div class="garage-tabs">
-          <button class="tab-btn ${this.tab === 'characters' ? 'active' : ''}" data-tab="characters">Driver</button>
-          <button class="tab-btn ${this.tab === 'karts' ? 'active' : ''}" data-tab="karts">Kart</button>
+          <button class="tab-btn ${this.tab === 'characters' ? 'active' : ''}" data-tab="characters">Leader</button>
+          <button class="tab-btn ${this.tab === 'karts' ? 'active' : ''}" data-tab="karts">Vehicle</button>
           <button class="tab-btn ${this.tab === 'wheels' ? 'active' : ''}" data-tab="wheels">Wheels</button>
           <button class="tab-btn ${this.tab === 'gliders' ? 'active' : ''}" data-tab="gliders">Glider</button>
         </div>
@@ -168,7 +168,7 @@ export class GarageUI {
         ${statBar('Traction', stats.traction)}
         ${statBar('Mini-Turbo', stats.miniTurbo)}
         <div style="margin-top:14px;font-size:11px;color:var(--text-muted);line-height:1.45">
-          Drag the 3D kart to rotate. Mix & match <strong>10 Drivers × 3 Skins</strong>, <strong>10 Karts</strong>, <strong>10 Wheels</strong>, and <strong>10 Gliders</strong>!
+          Drag the 3D ride to rotate. Mix &amp; match <strong>10 Historical Leaders × 3 Skins</strong>, <strong>10 Vehicles &amp; Superbike</strong>, <strong>10 Wheels</strong>, and <strong>10 Gliders</strong>!
         </div>
       </div>
     `;

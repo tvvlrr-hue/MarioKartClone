@@ -1,7 +1,7 @@
 import { AudioEngine } from '../audio/AudioEngine';
 import { logger } from '../debug/Logger';
 import { bugSnap } from '../debug/BugSnap';
-import { CCClass, TRACKS } from '../data/tracks';
+import { CCClass, CUPS, TRACKS, getCup } from '../data/tracks';
 import { getCharacter, getKart } from '../data/roster';
 import { SettingsStore } from '../storage/SettingsStore';
 import { LeaderboardStore } from '../storage/LeaderboardStore';
@@ -49,6 +49,7 @@ export class AppController {
 
   private screen: ScreenName = 'menu';
   private pendingMode: RaceMode = 'VS';
+  private selectedCupId = CUPS[0].id;
   private selectedTrackId = TRACKS[0].id;
   private selectedCC: CCClass = 150;
   private lbTrackId = TRACKS[0].id;
@@ -86,6 +87,7 @@ export class AppController {
       isInRace: () => this.raceEngine !== null,
       onGiveItem: (item) => this.raceEngine?.giveLocalItem(item),
       onBoost: () => this.raceEngine?.triggerLocalBoost(),
+      onLaunchPredator: () => this.raceEngine?.launchPredatorMissile(),
       onToggleBot: () => this.arenaEngine ? this.arenaEngine.toggleBotMode() : (this.raceEngine?.toggleBotMode() ?? false),
       onWarpGlider: () => this.raceEngine?.warpLocalToGlider(),
       onFinalLap: () => this.raceEngine?.jumpToFinalLap(),
@@ -159,11 +161,12 @@ export class AppController {
         const ccNum = Number(params.get('cc') || 150);
         const cc = ([50, 100, 150, 200].includes(ccNum) ? ccNum : 150) as CCClass;
         const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' ? modeParam : 'VS';
+        const triggerPredator = params.get('triggerPredator') === '1';
         this.selectedTrackId = trackId;
         this.selectedCC = cc;
         this.pendingMode = mode;
-        logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown}`);
-        this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown });
+        logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown} predator=${triggerPredator}`);
+        this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown, triggerPredator });
       }
     } else {
       this.ensureShowroom();
@@ -284,9 +287,16 @@ export class AppController {
     } else if (this.screen === 'trackSelect') {
       const ts = buildTrackSelectEl({
         mode: this.pendingMode as 'GP' | 'VS' | 'TT',
+        selectedCupId: this.selectedCupId,
         selectedTrackId: this.selectedTrackId,
         selectedCC: this.selectedCC,
         leaderboards: this.leaderboards,
+        onSelectCup: (cupId) => {
+          this.audio.playUI('click');
+          this.selectedCupId = cupId;
+          this.selectedTrackId = getCup(cupId).tracks[0];
+          this.renderScreen();
+        },
         onSelectTrack: (id) => {
           this.audio.playUI('click');
           this.selectedTrackId = id;
@@ -302,7 +312,7 @@ export class AppController {
           if (this.pendingMode === 'GP') {
             this.gpIndex = 0;
             this.gpPoints.clear();
-            this.selectedTrackId = TRACKS[0].id;
+            this.selectedTrackId = getCup(this.selectedCupId).tracks[0];
           }
           this.startRace(this.selectedTrackId, this.selectedCC, this.pendingMode);
         },
@@ -390,7 +400,8 @@ export class AppController {
       this.uiLayer.appendChild(ob);
     } else if (this.screen === 'results' && this.lastResults) {
       const isGP = this.lastResults.mode === 'GP';
-      const gpHasNext = isGP && this.gpIndex < TRACKS.length - 1;
+      const activeCup = getCup(this.selectedCupId);
+      const gpHasNext = isGP && this.gpIndex < activeCup.tracks.length - 1;
       const gpStandings = isGP
         ? Array.from(this.gpPoints.values()).sort((a, b) => b.points - a.points)
         : undefined;
@@ -402,7 +413,7 @@ export class AppController {
         onNext: () => {
           this.audio.playUI('select');
           this.gpIndex += 1;
-          this.selectedTrackId = TRACKS[this.gpIndex].id;
+          this.selectedTrackId = activeCup.tracks[this.gpIndex];
           this.startRace(this.selectedTrackId, this.selectedCC, 'GP');
         },
         onRetry: () => {
@@ -533,7 +544,7 @@ export class AppController {
     cc: CCClass,
     mode: RaceMode,
     participants?: RaceParticipant[],
-    opts?: { botMode?: boolean; skipCountdown?: boolean }
+    opts?: { botMode?: boolean; skipCountdown?: boolean; triggerPredator?: boolean }
   ): void {
     this.destroyShowroom();
     this.teardownRace();
@@ -568,6 +579,7 @@ export class AppController {
         participants,
         botMode: opts?.botMode,
         skipCountdown: opts?.skipCountdown,
+        triggerPredator: opts?.triggerPredator,
         onHUDUpdate: (hudState) => this.hud?.update(hudState),
         onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
         onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,

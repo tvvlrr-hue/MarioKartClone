@@ -51,6 +51,7 @@ export interface RaceConfig {
   onFatalError?: (message: string) => void;
   botMode?: boolean;
   skipCountdown?: boolean;
+  triggerPredator?: boolean;
 }
 
 export interface NetRacerState {
@@ -84,6 +85,19 @@ export interface RaceResultSummary {
   leaderboardRank: number;
 }
 
+export interface PredatorTargetBox {
+  xPct: number;
+  yPct: number;
+  name: string;
+}
+
+export interface PredatorHUDState {
+  active: boolean;
+  altitudeM: number;
+  afterburner: boolean;
+  targets: PredatorTargetBox[];
+}
+
 export interface HUDState {
   track: TrackDef;
   spline: TrackSpline;
@@ -102,6 +116,7 @@ export interface HUDState {
   muted: boolean;
   showMinimap: boolean;
   showSpeedometer: boolean;
+  predator: PredatorHUDState | null;
 }
 
 export class RaceEngine {
@@ -157,6 +172,18 @@ export class RaceEngine {
   private camTrauma = 0;
   private camLagDist = 0;
   private camDriftSwing = 0;
+
+  // MW2-style Controllable Predator Missile state!
+  private predator: {
+    active: boolean;
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+    mesh: THREE.Group;
+    age: number;
+    holdAfterBlast: number;
+    exploded: boolean;
+    afterburner: boolean;
+  } | null = null;
 
   constructor(
     container: HTMLElement,
@@ -275,6 +302,7 @@ export class RaceEngine {
           bugSnap.telemetry.boostsTriggered += 1;
         }
       },
+      onLaunchPredator: () => this.launchPredatorMissile(),
       onRemoteItemAction: (a) => this.config.onSendNetItem?.(a),
     });
     this.scene.add(this.itemSystem.group);
@@ -307,6 +335,9 @@ export class RaceEngine {
       this.countdownTimer = 0;
       this.lastCountdownStage = 0;
       this.builtTrack.setStartLightState('go');
+    }
+    if (config.triggerPredator) {
+      this.launchPredatorMissile();
     }
     bugSnap.resetRaceMetrics(config.trackId, config.mode, config.cc, this.botMode);
     bugSnap.setStateProvider(() => ({
@@ -567,13 +598,13 @@ export class RaceEngine {
         continue;
       }
 
-      const inp = r.finished || (r.isLocal && this.botMode)
+      const inp = r.finished || (r.isLocal && (this.botMode || this.predator?.active))
         ? this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive)
         : r.isLocal
           ? localInput
           : this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive);
 
-      if (!countdownActive && inp.itemJustPressed && !r.finished) {
+      if (!countdownActive && inp.itemJustPressed && !r.finished && !(r.isLocal && this.predator?.active)) {
         if (r.isLocal && (r.heldItem || r.rouletteTimer > 0)) {
           this.input.consumeItemBuffer();
           if (r.heldItem) bugSnap.telemetry.itemsUsed += 1;
@@ -748,6 +779,7 @@ export class RaceEngine {
     this.builtTrack.update(this.elapsedClock, dt);
     this.itemSystem.checkPickups(this.racers, this.builtTrack.itemBoxes, this.builtTrack.coins, dt, this.config.mode === 'TT');
     this.itemSystem.update(dt, this.racers);
+    this.updatePredatorMissile(dt, localInput);
     this.particles.update(dt);
 
     // Sync 3D kart meshes
@@ -853,7 +885,97 @@ export class RaceEngine {
     }
   }
 
+  public launchPredatorMissile(): void {
+    if (this.predator?.active) return;
+    const local = this.racers.find((r) => r.isLocal);
+    if (!local) return;
+
+    // Pick pack center ahead of local racer as initial drop target!
+    const ahead = this.racers.find((r) => !r.isLocal && r.rank < local.rank) ?? this.racers.find((r) => !r.isLocal);
+    const target = ahead ? ahead.pos.clone() : local.pos.clone().add(new THREE.Vector3(Math.sin(local.yaw) * 45, 0, Math.cos(local.yaw) * 45));
+
+    const mesh = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.65, 0.65, 3.2, 12),
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.75, roughness: 0.25 })
+    );
+    const tip = new THREE.Mesh(
+      new THREE.ConeGeometry(0.68, 1.4, 12),
+      new THREE.MeshStandardMaterial({ color: '#10b981', emissive: '#10b981', emissiveIntensity: 0.85 })
+    );
+    tip.rotation.x = Math.PI;
+    tip.position.y = -2.2;
+    mesh.add(body, tip);
+
+    const startPos = new THREE.Vector3(target.x, target.y + 105, target.z);
+    mesh.position.copy(startPos);
+    this.scene.add(mesh);
+
+    this.predator = {
+      active: true,
+      pos: startPos,
+      vel: new THREE.Vector3(0, -24, 0),
+      mesh,
+      age: 0,
+      holdAfterBlast: 0.5,
+      exploded: false,
+      afterburner: false,
+    };
+    this.audio.playShellFire();
+    this.showBanner('PREDATOR ONLINE — STEER!', '#10b981', 1.4);
+    logger.info('COMBAT', 'Launched controllable Predator Missile (car on Autopilot!)');
+  }
+
+  private updatePredatorMissile(dt: number, input: ReturnType<InputManager['poll']>): void {
+    const p = this.predator;
+    if (!p || !p.active) return;
+
+    if (p.exploded) {
+      p.holdAfterBlast -= dt;
+      if (p.holdAfterBlast <= 0) {
+        this.scene.remove(p.mesh);
+        this.predator = null;
+      }
+      return;
+    }
+
+    p.age += dt;
+    p.afterburner = input.driftHeld || input.throttle > 0.8;
+    const diveSpeed = p.afterburner ? 64 : 26;
+    p.vel.y = -diveSpeed;
+    // Steer horizontally in top-down camera space!
+    p.vel.x = -input.steer * 56;
+    p.vel.z = (input.brake > 0.1 ? 45 : 0);
+
+    p.pos.addScaledVector(p.vel, dt);
+    p.mesh.position.copy(p.pos);
+    p.mesh.rotation.y += dt * 4;
+    this.particles.spawn({ pos: p.pos.clone().add(new THREE.Vector3(0, 2, 0)), color: p.afterburner ? 0x38bdf8 : 0xffaa00, size: 0.9, maxAge: 0.25, gravity: 0 });
+
+    const proj = this.spline.projectPoint(p.pos);
+    const groundY = proj.center.y + proj.left.y * proj.lateral;
+    if (p.pos.y <= groundY + 1.5 || p.age > 4.2) {
+      p.exploded = true;
+      p.mesh.visible = false;
+      this.lightningFlash = 0.85;
+      this.camTrauma = 1.0;
+      this.input.pulseHaptics(1.0, 350);
+      this.itemSystem.explodeAt(new THREE.Vector3(p.pos.x, groundY + 1.0, p.pos.z), 28, this.racers, 'predator');
+      logger.info('COMBAT', `Predator Missile detonated at (${p.pos.x.toFixed(1)}, ${groundY.toFixed(1)}, ${p.pos.z.toFixed(1)})`);
+    }
+  }
+
   private updateCamera(dt: number, lookBack: boolean): void {
+    // MW2 Predator Drone Overhead Thermal Camera!
+    if (this.predator?.active) {
+      const p = this.predator;
+      this.camera.position.set(p.pos.x, p.pos.y + 18, p.pos.z + 10);
+      this.camera.lookAt(p.pos.x, Math.max(0, p.pos.y - 45), p.pos.z);
+      this.camera.fov = p.afterburner ? 72 : 58;
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     const local = this.racers.find((r) => r.isLocal)!;
     const s = this.settings.get();
     const dyn = s.dynamicCamera;
@@ -1087,6 +1209,30 @@ export class RaceEngine {
     else if (this.countdownTimer > 0.4) countdownLabel = '1';
     else if (this.countdownTimer > 0) countdownLabel = 'GO!';
 
+    let predatorHud: HUDState['predator'] = null;
+    if (this.predator?.active && !this.predator.exploded) {
+      const targets: PredatorTargetBox[] = [];
+      for (const r of this.racers) {
+        if (r.isLocal) continue;
+        const v = r.pos.clone().project(this.camera);
+        if (v.z >= -1 && v.z <= 1) {
+          targets.push({
+            xPct: (v.x * 0.5 + 0.5) * 100,
+            yPct: (-v.y * 0.5 + 0.5) * 100,
+            name: r.name,
+          });
+        }
+      }
+      const proj = this.spline.projectPoint(this.predator.pos);
+      const alt = Math.max(0, Math.round(this.predator.pos.y - proj.center.y));
+      predatorHud = {
+        active: true,
+        altitudeM: alt,
+        afterburner: this.predator.afterburner,
+        targets,
+      };
+    }
+
     this.config.onHUDUpdate?.({
       track: this.spline.track,
       spline: this.spline,
@@ -1105,6 +1251,7 @@ export class RaceEngine {
       muted: s.muted,
       showMinimap: s.showMinimap,
       showSpeedometer: s.showSpeedometer,
+      predator: predatorHud,
     });
   }
 

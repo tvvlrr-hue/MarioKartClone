@@ -1,4 +1,16 @@
-export type MusicTrackId = 'menu' | 'sunburst' | 'neon' | 'magma' | 'rainbow' | 'star' | 'victory' | 'arena';
+export type MusicTrackId =
+  | 'menu'
+  | 'sunburst'
+  | 'farm'
+  | 'underwater'
+  | 'snow'
+  | 'haunted'
+  | 'neon'
+  | 'magma'
+  | 'rainbow'
+  | 'star'
+  | 'victory'
+  | 'arena';
 
 interface NoteStep {
   m?: number; // melody midi
@@ -293,6 +305,66 @@ const SONGS: Record<MusicTrackId, SongDef> = {
       { m: 79, h: true },
       { m: 84, b: 48, s: true, h: true },
       { m: 84, h: true },
+    ],
+  },
+  farm: {
+    bpm: 136,
+    melodyWave: 'triangle',
+    bassWave: 'triangle',
+    chordWave: 'sine',
+    melodyGain: 0.16,
+    bassGain: 0.17,
+    chordGain: 0.06,
+    steps: [
+      { m: 79, b: 43, k: true, h: true }, { m: 74, h: true }, { m: 79, b: 50, s: true, h: true }, { m: 83, h: true },
+      { m: 86, b: 43, k: true, h: true }, { m: 83, h: true }, { m: 79, b: 47, s: true, h: true }, { m: 74, h: true },
+      { m: 81, b: 48, k: true, h: true }, { m: 76, h: true }, { m: 81, b: 55, s: true, h: true }, { m: 84, h: true },
+      { m: 83, b: 43, k: true, h: true }, { m: 81, h: true }, { m: 79, b: 50, s: true, h: true }, { m: 76, h: true },
+    ],
+  },
+  underwater: {
+    bpm: 120,
+    melodyWave: 'sine',
+    bassWave: 'triangle',
+    chordWave: 'sine',
+    melodyGain: 0.18,
+    bassGain: 0.16,
+    chordGain: 0.08,
+    steps: [
+      { m: 72, b: 48, c: [60, 64, 67, 71], k: true, h: true }, { m: 76, h: true }, { m: 79, h: true }, { m: 84, h: true },
+      { m: 83, b: 45, s: true, h: true }, { m: 79, h: true }, { m: 76, h: true }, { m: 72, h: true },
+      { m: 74, b: 41, c: [53, 57, 60, 64], k: true, h: true }, { m: 77, h: true }, { m: 81, h: true }, { m: 79, h: true },
+      { m: 76, b: 43, s: true, h: true }, { m: 74, h: true }, { m: 71, h: true }, { m: 74, h: true },
+    ],
+  },
+  snow: {
+    bpm: 140,
+    melodyWave: 'triangle',
+    bassWave: 'triangle',
+    chordWave: 'sine',
+    melodyGain: 0.15,
+    bassGain: 0.16,
+    chordGain: 0.08,
+    steps: [
+      { m: 81, b: 45, k: true, h: true }, { m: 84, h: true }, { m: 88, b: 52, s: true, h: true }, { m: 84, h: true },
+      { m: 83, b: 43, k: true, h: true }, { m: 86, h: true }, { m: 88, b: 50, s: true, h: true }, { m: 83, h: true },
+      { m: 79, b: 41, k: true, h: true }, { m: 84, h: true }, { m: 86, b: 48, s: true, h: true }, { m: 81, h: true },
+      { m: 83, b: 40, k: true, h: true }, { m: 79, h: true }, { m: 81, b: 47, s: true, h: true }, { m: 76, h: true },
+    ],
+  },
+  haunted: {
+    bpm: 130,
+    melodyWave: 'sawtooth',
+    bassWave: 'square',
+    chordWave: 'triangle',
+    melodyGain: 0.075,
+    bassGain: 0.1,
+    chordGain: 0.04,
+    steps: [
+      { m: 69, b: 33, k: true, h: true }, { m: 72, h: true }, { m: 75, b: 33, s: true, h: true }, { m: 76, h: true },
+      { m: 75, b: 32, k: true, h: true }, { m: 72, h: true }, { m: 69, b: 32, s: true, h: true }, { m: 68, h: true },
+      { m: 71, b: 35, k: true, h: true }, { m: 74, h: true }, { m: 77, b: 35, s: true, h: true }, { m: 76, h: true },
+      { m: 74, b: 33, k: true, h: true }, { m: 71, h: true }, { m: 68, b: 40, s: true, h: true }, { m: 69, h: true },
     ],
   },
   arena: {

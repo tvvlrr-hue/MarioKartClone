@@ -1,4 +1,4 @@
-import { CCClass, TRACKS, getTrack } from '../data/tracks';
+import { CCClass, CUPS, TRACKS, getCup, getTrack } from '../data/tracks';
 import { getCharacter, getKart } from '../data/roster';
 import { LeaderboardStore, formatTime } from '../storage/LeaderboardStore';
 import { ControlBindings, SettingsStore, formatKeyCode } from '../storage/SettingsStore';
@@ -19,7 +19,7 @@ export function buildMainMenuEl(opts: {
   el.innerHTML = `
     <div class="menu-brand-float">
       <div class="logo-title">SHELLSHOCK<br/>GP</div>
-      <div class="logo-sub">3D Arcade Kart Racing</div>
+      <div class="logo-sub">World Leaders · Real Cars &amp; Bikes · Combat Karting</div>
     </div>
 
     <div class="menu-loadout-pill">
@@ -58,9 +58,11 @@ export function buildMainMenuEl(opts: {
 
 export function buildTrackSelectEl(opts: {
   mode: 'GP' | 'VS' | 'TT';
+  selectedCupId: string;
   selectedTrackId: string;
   selectedCC: CCClass;
   leaderboards: LeaderboardStore;
+  onSelectCup: (cupId: string) => void;
   onSelectTrack: (trackId: string) => void;
   onSelectCC: (cc: CCClass) => void;
   onStart: () => void;
@@ -71,12 +73,14 @@ export function buildTrackSelectEl(opts: {
 
   const modeLabel = opts.mode === 'GP' ? 'Grand Prix (4-Track Cup)' : opts.mode === 'TT' ? 'Time Trial (Ghost Mode)' : 'VS Race';
   const ccs: CCClass[] = [50, 100, 150, 200];
+  const cup = getCup(opts.selectedCupId);
+  const visibleTracks = opts.mode === 'GP' ? cup.tracks.map((id) => getTrack(id)) : TRACKS;
 
   el.innerHTML = `
     <div class="screen-header">
       <div>
         <div class="screen-title">${modeLabel}</div>
-        <div style="font-size:12px;color:var(--text-muted)">Select speed class & circuit</div>
+        <div style="font-size:12px;color:var(--text-muted)">${opts.mode === 'GP' ? 'Pick a Cup & speed class (4 tracks back-to-back)' : 'Select speed class & any of 8 circuits'}</div>
       </div>
       <div class="cc-bar">
         ${ccs.map((cc) => `<button class="btn btn-sm ${opts.selectedCC === cc ? 'btn-gold' : ''}" data-cc="${cc}">${cc}cc</button>`).join('')}
@@ -84,17 +88,29 @@ export function buildTrackSelectEl(opts: {
       </div>
     </div>
 
+    ${
+      opts.mode === 'GP'
+        ? `<div class="cup-bar">
+             ${CUPS.map(
+               (c) => `<button class="cup-pill ${c.id === opts.selectedCupId ? 'selected' : ''}" data-cup="${c.id}">
+                 <span>${c.icon}</span><span>${c.name}</span>
+               </button>`
+             ).join('')}
+           </div>`
+        : ''
+    }
+
     <div class="track-grid" data-ref="grid"></div>
 
     <div style="margin-top:auto;padding-top:18px;display:flex;justify-content:flex-end;gap:12px">
       <button class="btn btn-primary" style="font-size:19px;padding:14px 36px" data-act="start">
-        ${opts.mode === 'GP' ? 'Start Grand Prix!' : 'Race Now!'}
+        ${opts.mode === 'GP' ? `Start ${cup.name}!` : 'Race Now!'}
       </button>
     </div>
   `;
 
   const grid = el.querySelector('[data-ref="grid"]')!;
-  for (const t of TRACKS) {
+  for (const t of visibleTracks) {
     const best = opts.leaderboards.getBestPlayerTime(t.id, opts.selectedCC);
     const card = document.createElement('div');
     card.className = `card track-card ${t.id === opts.selectedTrackId ? 'selected' : ''}`;
@@ -111,10 +127,15 @@ export function buildTrackSelectEl(opts: {
       </div>
     `;
     card.querySelector('.track-canvas-wrap')!.appendChild(renderTrackPreviewCanvas(t, 280, 140));
-    card.addEventListener('click', () => opts.onSelectTrack(t.id));
+    if (opts.mode !== 'GP') {
+      card.addEventListener('click', () => opts.onSelectTrack(t.id));
+    }
     grid.appendChild(card);
   }
 
+  el.querySelectorAll('[data-cup]').forEach((b) =>
+    b.addEventListener('click', () => opts.onSelectCup((b as HTMLElement).dataset.cup!))
+  );
   el.querySelectorAll('[data-cc]').forEach((b) =>
     b.addEventListener('click', () => opts.onSelectCC(Number((b as HTMLElement).dataset.cc) as CCClass))
   );

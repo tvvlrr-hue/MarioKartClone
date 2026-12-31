@@ -33,6 +33,7 @@ export class HUD {
   private inkEl: HTMLDivElement;
   private flashEl: HTMLDivElement;
   private boostLinesEl: HTMLDivElement;
+  private predatorEl: HTMLDivElement;
   private pauseModal: HTMLDivElement;
   private actions: HUDActions;
   private rouletteIdx = 0;
@@ -44,6 +45,7 @@ export class HUD {
 
     this.el.innerHTML = `
       <div class="hud-boost-lines" style="display:none"></div>
+      <div class="hud-predator" style="display:none"></div>
       <div class="hud-ink" style="opacity:0"></div>
       <div class="hud-flash" style="opacity:0"></div>
       <div class="hud-item-box" data-ref="item"></div>
@@ -85,6 +87,7 @@ export class HUD {
     this.inkEl = this.el.querySelector('.hud-ink')!;
     this.flashEl = this.el.querySelector('.hud-flash')!;
     this.boostLinesEl = this.el.querySelector('.hud-boost-lines')!;
+    this.predatorEl = this.el.querySelector('.hud-predator')!;
     this.pauseModal = this.el.querySelector('.pause-modal')!;
 
     this.pauseModal.querySelector('[data-act="resume"]')!.addEventListener('click', () => this.actions.onResume());
@@ -127,8 +130,10 @@ export class HUD {
       this.countdownEl.style.display = 'none';
     }
 
-    // Banner / Wrong way
-    if (h.bannerText) {
+    // Banner / Wrong way (keep central Predator targeting reticle completely unobstructed!)
+    if (h.predator?.active) {
+      this.bannerEl.style.display = 'none';
+    } else if (h.bannerText) {
       this.bannerEl.style.display = 'block';
       this.bannerEl.textContent = h.bannerText;
       this.bannerEl.style.color = h.bannerColor;
@@ -145,6 +150,28 @@ export class HUD {
     this.flashEl.style.opacity = String(h.lightningFlash * 0.75);
     this.boostLinesEl.style.display = h.boosting ? 'block' : 'none';
     this.pauseModal.style.display = h.paused ? 'flex' : 'none';
+
+    // MW2 Predator Missile Aerial Thermal Targeting HUD!
+    if (h.predator?.active) {
+      this.predatorEl.style.display = 'block';
+      const boxes = h.predator.targets
+        .map(
+          (t) => `
+          <div class="pred-target" style="left:${t.xPct}%;top:${t.yPct}%">
+            <div class="pred-diamond"></div>
+            <div class="pred-label">${t.name}</div>
+          </div>`
+        )
+        .join('');
+      this.predatorEl.innerHTML = `
+        <div class="pred-reticle"></div>
+        <div class="pred-top">🛰 PREDATOR DRONE · ALT ${h.predator.altitudeM}m · ${h.predator.afterburner ? '⚡ AFTERBURNER' : 'HOLD SPACE/W TO DIVE'}</div>
+        <div class="pred-auto">AUTOPILOT ACTIVE — A/D STEER MISSILE</div>
+        ${boxes}
+      `;
+    } else {
+      this.predatorEl.style.display = 'none';
+    }
 
     // Minimap
     this.minimapCanvas.style.display = h.showMinimap ? 'block' : 'none';

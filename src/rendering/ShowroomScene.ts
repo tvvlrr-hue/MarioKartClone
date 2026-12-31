@@ -56,7 +56,7 @@ export class ShowroomScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = 1.32;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -72,21 +72,25 @@ export class ShowroomScene {
     this.camera.lookAt(0, 0.9, 0);
 
     // Rich studio lighting
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e1b4b, 1.0);
+    const hemi = new THREE.HemisphereLight(0xf0f9ff, 0x1e293b, 1.3);
     this.scene.add(hemi);
 
-    const key = new THREE.DirectionalLight(0xffffff, 2.1);
+    const key = new THREE.DirectionalLight(0xffffff, 2.8);
     key.position.set(5, 9, 6);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
     this.scene.add(key);
 
-    const rimA = new THREE.PointLight(0x00f5ff, 3.0, 24);
-    rimA.position.set(-5, 3, -3);
+    const fill = new THREE.DirectionalLight(0xe0f2fe, 1.25);
+    fill.position.set(-4, 4, 7);
+    this.scene.add(fill);
+
+    const rimA = new THREE.PointLight(0x00f5ff, 3.6, 26);
+    rimA.position.set(-5, 3.2, -3);
     this.scene.add(rimA);
 
-    const rimB = new THREE.PointLight(0xff4fd8, 2.8, 24);
-    rimB.position.set(5, 2.8, -4);
+    const rimB = new THREE.PointLight(0xff4fd8, 3.2, 26);
+    rimB.position.set(5, 3.0, -4);
     this.scene.add(rimB);
 
     // Rotating illuminated podium
@@ -175,8 +179,9 @@ export class ShowroomScene {
   public setOffsetMode(mode: 'menu' | 'garage'): void {
     if (!this.camera) return;
     if (mode === 'menu') {
-      this.camera.position.set(-1.35, 2.25, 6.2);
-      this.camera.lookAt(-0.9, 1.0, 0);
+      // Shift camera target right (+X) so the entire sculpted car + driver sit unobstructed on the open left side!
+      this.camera.position.set(1.55, 2.25, 7.1);
+      this.camera.lookAt(1.25, 0.82, 0);
     } else {
       this.camera.position.set(0, this.gliderPreview ? 3.2 : 2.3, this.gliderPreview ? 7.8 : 6.1);
       this.camera.lookAt(0, this.gliderPreview ? 1.4 : 0.9, 0);

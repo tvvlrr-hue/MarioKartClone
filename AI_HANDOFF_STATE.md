@@ -8,8 +8,8 @@
 * **Game:** **SHELLSHOCK GP** — 3D Arcade Kart Racing & **TURBO STRIKE** Soccar Arena
 * **Mode:** Improve Existing Game (In-Place Upgrade — preserving all existing features)
 * **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + PeerJS WebRTC
-* **Rendering Pipeline:** Procedural PBR (`MeshPhysicalMaterial` clearcoat car paint, bump/roughness maps, tire treads, fabric micro-bump, lit skyscrapers, scrolling lava, mowed striped turf, hex-glass energy dome, hex-panel soccar ball) + real-time `PMREMGenerator` procedural environment reflections (`studio`, `sunburst`, `neon`, `magma`, `rainbow`, `arena`).
-* **Audio Pipeline:** Zero-asset Web Audio API synthesizer (Menu + 4 Track themes + Final Lap speed-up + Star + Victory + engine + SFX)
+* **Rendering Pipeline:** Procedural PBR (`MeshPhysicalMaterial` metallic clearcoat car paint + crisp 3D longitudinal racing stripes, biome road bump/roughness maps, tire treads, fabric micro-bump, lit skyscrapers, scrolling lava, mowed striped turf, hex-glass energy dome, hex-panel soccar ball, tiered cheering grandstands) + real-time `PMREMGenerator` procedural environment reflections (`studio`, `sunburst`, `farm`, `underwater`, `snow`, `haunted`, `neon`, `magma`, `rainbow`, `arena`).
+* **Audio Pipeline:** Zero-asset Web Audio API synthesizer (Menu + all 8 Track themes + Final Lap speed-up + Star + Turbo Strike stadium anthem + Victory + engine + SFX)
 * **Canonical Web Build:** `npm.cmd run build` → `dist/` (GitHub Pages deploy target)
 * **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`)
 * **Windows Launcher:** `PLAY.bat` (logs launches to `shellshock-launch.log`)
@@ -17,27 +17,26 @@
 
 ---
 
-## 2. STARTER PACK 1.0.5 TRIAGE (`SKIP` vs `UPGRADE IN-PLACE` vs `ADAPT & INJECT`)
-* **`[SKIP]`** (Already working & preserved intact):
-  * 10 unique drivers × 3 skins each (`src/data/roster.ts`)
-  * 10 unique karts, 10 wheels, 10 gliders with 3D Garage + Glider Preview (`src/ui/GarageUI.ts`)
-  * 4 tracks with verified right-handed splines (`0` bad frames) (`src/data/tracks.ts`, `src/game/TrackSpline.ts`)
-  * 10 working powerups with position-weighted rolls (`src/data/items.ts`, `src/game/ItemSystem.ts`)
-  * Zero-config PeerJS room-code online multiplayer (`src/net/MultiplayerManager.ts`)
-  * Pre-boot dark splash, 3s watchdog, safe WebGL fallback, & `F9` / `` ` `` Log Drawer (`index.html`, `src/debug/Logger.ts`, `src/ui/LogDrawer.ts`, `src/rendering/WebGLUtils.ts`)
-  * Local leaderboards, Staff Ghost seeds, and Time Trial ghost recording/playback (`src/storage/LeaderboardStore.ts`)
-* **`[UPGRADE IN-PLACE]`**:
-  * `src/game/KartPhysics.ts` → fixed `60Hz` deterministic step, Hooke spring-damper suspension, drift visual slip angle, coyote time, stuck timer, distance tracking, landing impact callbacks.
-  * `src/game/RaceEngine.ts` → fixed-timestep accumulator (`1/60s`, max 4 substeps), active slipstreaming/drafting, multi-layer damped dynamic camera rig (accel lag, brake pitch, drift look-ahead, surface vibration, trauma shake), autopilot bot mode, `skipCountdown`, sandbox helpers, live telemetry export.
-  * `src/game/AIController.ts` → hybrid Behavior-Tree outer guardrails (`StuckRecovery`, `CriticalHazardAvoidance`) + inner Utility AI scorer (`ApexLine`, `BoostPadSeek`, `ItemBoxSeek`, `SlipstreamDraft`) + smart defensive/offensive item use.
-  * `src/game/InputManager.ts` → `140ms` drift/hop input buffer, `120ms` item buffer, gamepad dual-rumble haptics.
-  * `src/rendering/KartBuilder.ts` → contact shadow disc under every kart + live visual trailing held item (`banana`, `green_shell`, `red_shell`).
-  * `src/rendering/TrackBuilder.ts` → sharp-turn directional chevron boards, start/finish grandstands, themed overhead arches, deterministic seeded anti-repetition prop variation.
-  * `src/storage/SettingsStore.ts` & `src/ui/MenusUI.ts` → `cameraShakeScale` (`0.0–1.5`) and `haptics` settings.
-  * `src/ui/AppController.ts` → URL direct-boot playtest flags (`?autostart=1&track=...&cc=...&mode=...&bot=...&skipCountdown=...`).
-* **`[ADAPT & INJECT]`**:
-  * `src/debug/BugSnap.ts` → **`F8`** 1-Click Bug-Snap + 300-frame (5s) rolling Flight Recorder + `P50/P95/P99` telemetry + `window.__SHELLSHOCK_TELEMETRY__`.
-  * `src/ui/DebugSandbox.ts` → **`F1`** Developer Debug Sandbox (give any of 10 items, boost, toggle autopilot bot, warp to glider ramp, final lap, instant finish, switch track/CC, live telemetry).
+## 2. STARTER PACK 1.0.5 & OVERHAUL SUMMARY
+* **Roster Overhaul (`src/data/roster.ts`, `src/rendering/KartBuilder.ts`):**
+  * **10 chibi historical world leaders × 3 skins (30 looks):** Julius Caesar, Cleopatra, Napoleon, Abe Lincoln, Queen Victoria, Oda Nobunaga, Genghis Khan, G. Washington, Joan of Arc, Marie Antoinette — sculpted with hair/headwear, glossy eyes, rosy cheeks, capes/collars, and gloved hands.
+  * **10 real-style sculpted vehicles:** Apex GT Supercar, V8 Muscle Charger, Formula GP Racer, Rally Turbo WRC, leaning 2-wheel **Superbike Moto-X**, Cyber Interceptor, Baja Trophy Truck, Classic 60s Roadster, Twisted War-Rig, and Le Mans Hyper-Jet (`ExtrudeGeometry` side silhouettes, metallic clearcoat paint, 3D dual racing stripes, multi-spoke rims, red brake calipers).
+  * **10 wheels** & **10 gliders** with live 3D Garage preview.
+* **Track Overhaul (`src/data/tracks.ts`, `src/rendering/TrackBuilder.ts`, `src/rendering/MaterialLibrary.ts`):**
+  * **8 circuits across 2 Grand Prix Cups (`CUPS`):**
+    * `World Tour Cup`: Sunburst Circuit, Moo Meadow Farm, Abyssal Reef, Alpine Frost Peak
+    * `Chaos Legends Cup`: Phantom Manor, Neon Skyline, Magma Citadel, Starlight Rainbow
+  * Fixed forward-pointing boost pad chevrons, glider ramps, and left/right turn chevron boards (plus `buildRibbon()` `+up` winding).
+  * Added animated biome scenery (spinning windmills, rising bubbles, floating wisps), obsidian lava castle battlements + braziers, gothic haunted mansion, coral reefs, snow chalets, and packed cheering grandstands with roof columns.
+* **Combat Powerups & Predator Missile (`src/data/items.ts`, `src/game/ItemSystem.ts`, `src/game/RaceEngine.ts`, `src/ui/HUD.ts`):**
+  * **11 working items:** Nitro Overdrive, Triple Nitro, Dumb-Fire Rocket, Homing Missile, Proximity Mine, Orbital Strike Missile, **Predator Missile**, Juggernaut Overdrive, EMP Storm, Oil Slick Blind, Frag Grenade.
+  * Controllable overhead **Predator Missile**: player's car switches to autopilot while steering guides the missile from an aerial green thermal drone camera with red diamond target lock boxes, altitude readout, and `SPACE`/`W` afterburner dive (`?triggerPredator=1` & `F1` Dev Sandbox button).
+* **Preserved Starter Pack & Mode Systems:**
+  * **TURBO STRIKE** Rocket League-style Soccar Arena (`1v1`, `2v2`, `3v3`, `Free Play`)
+  * PeerJS WebRTC online multiplayer rooms (`src/net/MultiplayerManager.ts`)
+  * Local leaderboards, Staff Ghosts & Time Trial ghost replays (`src/storage/LeaderboardStore.ts`)
+  * Fixed `60Hz` physics, suspension spring-damper, drift slip angle, input buffering, haptics, hybrid BT/Utility AI
+  * `F1` Dev Sandbox (with `🛰 Predator` button), `F8` Bug-Snap + 5s Flight Recorder, `F9` / `` ` `` Log Drawer, `?autostart=1` playtest flags
 
 ---
 
@@ -47,23 +46,23 @@
 * `src/debug/Logger.ts` — Pre-boot + runtime structured logger
 * `src/debug/BugSnap.ts` — `F8` Bug-Snap + 5s flight recorder + `window.__SHELLSHOCK_TELEMETRY__`
 * `src/ui/LogDrawer.ts` — `F9` / `` ` `` live diagnostic log console
-* `src/ui/DebugSandbox.ts` — `F1` interactive race debug sandbox
-* `src/ui/AppController.ts` — Screen router, CLI/URL autostart parser, race lifecycle
-* `src/ui/MenusUI.ts`, `src/ui/GarageUI.ts`, `src/ui/HUD.ts`, `src/ui/TrackPreview.ts`
-* `src/game/TrackSpline.ts`, `src/game/KartPhysics.ts`, `src/game/InputManager.ts`, `src/game/AIController.ts`, `src/game/ItemSystem.ts`, `src/game/RaceEngine.ts`
-* `src/rendering/WebGLUtils.ts`, `src/rendering/KartBuilder.ts`, `src/rendering/TrackBuilder.ts`, `src/rendering/ParticleSystem.ts`, `src/rendering/ShowroomScene.ts`
+* `src/ui/DebugSandbox.ts` — `F1` interactive race debug sandbox (includes Predator trigger)
+* `src/ui/AppController.ts` — Screen router, Cup tracking, URL autostart parser (`triggerPredator`), race & arena lifecycle
+* `src/ui/MenusUI.ts`, `src/ui/GarageUI.ts`, `src/ui/HUD.ts`, `src/ui/ArenaHUD.ts`, `src/ui/TrackPreview.ts`
+* `src/game/TrackSpline.ts`, `src/game/KartPhysics.ts`, `src/game/InputManager.ts`, `src/game/AIController.ts`, `src/game/ItemSystem.ts`, `src/game/RaceEngine.ts`, `src/game/ArenaEngine.ts`
+* `src/rendering/WebGLUtils.ts`, `src/rendering/MaterialLibrary.ts`, `src/rendering/KartBuilder.ts`, `src/rendering/TrackBuilder.ts`, `src/rendering/ArenaBuilder.ts`, `src/rendering/ParticleSystem.ts`, `src/rendering/ShowroomScene.ts`
 * `src/audio/AudioEngine.ts`, `src/net/MultiplayerManager.ts`, `src/storage/SettingsStore.ts`, `src/storage/LeaderboardStore.ts`
 * `src/data/roster.ts`, `src/data/tracks.ts`, `src/data/items.ts`
 
 ---
 
 ## 4. VERIFICATION STATUS
-* **Git Safety Tag:** `checkpoint-last-green` updated after verified PBR + Turbo Strike PASS.
-* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, 886 KB classic IIFE `release/ShellshockGP.html`).
-* **Live Playtest Status:** **PASS** across ALL 6 headless Chrome visual playtests (`0` console errors across every mode):
-  * `Main Menu` — clearcoat racing stripes, herringbone tire treads, chrome exhausts, gloved hands, studio reflections, `Turbo Strike` button.
-  * `Turbo Strike 2v2` (`?autostart=1&mode=ARENA&teamSize=2&bot=1&skipCountdown=1`) — striped turf pitch, translucent hex-glass walls/ceiling, goals + nets, floodlight towers, metallic hex-panel soccar ball + drop ring, golden boost orbs/pads, live AI play (`48 BOOST`, `2:59`), scoreboard & radial boost gauge.
-  * `Sunburst Circuit`, `Neon Skyline` (lit skyscraper windows + wet road speculars!), `Magma Caldera` (scrolling molten lava!), `Starlight Rainbow` (vibrant holographic rainbow + ringed planet!).
+* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, ~914 KB classic IIFE `release/ShellshockGP.html`).
+* **Live Playtest Status:** **PASS** across headless Chrome visual playtests (`0` JS errors across every view):
+  * `Main Menu` — unobstructed sculpted Apex GT Supercar + chibi Julius Caesar, bright clearcoat lighting, Roman hair & laurel wreath, `Turbo Strike` button.
+  * All 8 tracks (`Sunburst Circuit`, `Moo Meadow Farm`, `Abyssal Reef`, `Alpine Frost Peak`, `Phantom Manor`, `Neon Skyline`, `Magma Citadel`, `Starlight Rainbow`) — unique PBR surfaces, themed landmarks, tiered cheering grandstands, clear sightlines.
+  * `Predator Missile` live drone cam (`?triggerPredator=1`) — unobstructed thermal HUD, altitude readout, `AUTOPILOT ACTIVE`, red diamond rival lock boxes.
+  * `Turbo Strike 2v2` (`?autostart=1&mode=ARENA&teamSize=2&bot=1&skipCountdown=1`) — sculpted cars inside the striped turf hex-glass arena with AI boost flames & scoreboard.
 
 ---
 

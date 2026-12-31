@@ -6,6 +6,7 @@ export interface SandboxCallbacks {
   isInRace: () => boolean;
   onGiveItem: (item: ItemId) => void;
   onBoost: () => void;
+  onLaunchPredator?: () => void;
   onToggleBot: () => boolean;
   onWarpGlider: () => void;
   onFinalLap: () => void;
@@ -43,6 +44,7 @@ export class DebugSandbox {
         <div class="sandbox-label">Quick Actions</div>
         <div class="sandbox-grid">
           <button class="btn btn-sm btn-cyan" data-act="boost">⚡ Boost</button>
+          <button class="btn btn-sm" data-act="predator">🛰 Predator</button>
           <button class="btn btn-sm" data-act="bot">🤖 Bot: OFF</button>
           <button class="btn btn-sm" data-act="glider">🪂 Glider Ramp</button>
           <button class="btn btn-sm" data-act="final">🏁 Final Lap</button>
@@ -72,6 +74,7 @@ export class DebugSandbox {
 
     this.el.querySelector('[data-act="close"]')!.addEventListener('click', () => this.setOpen(false));
     this.el.querySelector('[data-act="boost"]')!.addEventListener('click', () => this.cb.onBoost());
+    this.el.querySelector('[data-act="predator"]')!.addEventListener('click', () => this.cb.onLaunchPredator?.());
     this.el.querySelector('[data-act="bot"]')!.addEventListener('click', () => {
       const on = this.cb.onToggleBot();
       this.botBtn.textContent = on ? '🤖 Bot: ON' : '🤖 Bot: OFF';
