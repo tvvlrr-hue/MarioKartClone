@@ -12,6 +12,7 @@ import {
   getWheel,
 } from '../data/roster';
 import {
+  getCarbonWeaveTextures,
   getFabricBumpTexture,
   getTireTreadTextures,
 } from './MaterialLibrary';
@@ -40,6 +41,7 @@ export interface BuiltKart {
   setOrbitItems: (kind: 'triple_shells' | 'triple_mines' | null, count: number, time: number) => void;
   setAntiGrav: (amt: number) => void;
   setRescueDrone: (active: boolean, time: number) => void;
+  setWindSpeed: (speed: number, time: number) => void;
 }
 
 function paintMat(
@@ -49,13 +51,13 @@ function paintMat(
   _pattern: 'stripe' | 'solid' | 'gradient' | 'neon' | 'check' | 'royal' = 'stripe',
   metallic = 0.44
 ): THREE.MeshPhysicalMaterial {
-  // Clean automotive metallic clearcoat paint (zero UV stretching on ExtrudeGeometry!)
+  // High-gloss automotive metallic clearcoat paint (zero UV stretching on ExtrudeGeometry!)
   return new THREE.MeshPhysicalMaterial({
     color: primary,
-    roughness: 0.16,
-    metalness: metallic,
+    roughness: 0.13,
+    metalness: Math.max(0.48, metallic),
     clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
+    clearcoatRoughness: 0.035,
   });
 }
 
@@ -99,10 +101,15 @@ function chromeMat(): THREE.MeshStandardMaterial {
 }
 
 function carbonMat(): THREE.MeshStandardMaterial {
+  const weave = getCarbonWeaveTextures();
   return new THREE.MeshStandardMaterial({
-    color: '#11161f',
-    roughness: 0.32,
-    metalness: 0.58,
+    color: '#ffffff',
+    map: weave.map,
+    bumpMap: weave.bumpMap,
+    bumpScale: 0.035,
+    roughnessMap: weave.roughnessMap ?? null,
+    roughness: 0.34,
+    metalness: 0.62,
   });
 }
 
@@ -2208,6 +2215,24 @@ export function buildKartMesh(loadout: Loadout): BuiltKart {
     }
   };
 
+  // ===== Wind-reactive scarf/cape ribbon attached to every driver! =====
+  const clothMat = stdMat(skin.accent, 0.55, 0.15);
+  const windRibbonPivot = new THREE.Group();
+  windRibbonPivot.position.set(0, 0.72, -0.34);
+  const ribbonMesh = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.72), clothMat);
+  ribbonMesh.position.set(0, 0, -0.34);
+  windRibbonPivot.add(ribbonMesh);
+  driverGroup.add(windRibbonPivot);
+  bodyMaterials.push(clothMat);
+  baseEmissives.push({ color: clothMat.emissive.clone(), intensity: clothMat.emissiveIntensity });
+
+  const setWindSpeed = (speed: number, time: number) => {
+    const s = Math.max(0, Math.min(1.4, speed / 48));
+    windRibbonPivot.rotation.x = 0.25 - s * 0.42 + Math.sin(time * (8 + s * 16)) * (0.08 + s * 0.24);
+    windRibbonPivot.rotation.y = Math.sin(time * (6 + s * 14)) * (0.06 + s * 0.22);
+    ribbonMesh.scale.z = 0.8 + s * 0.65;
+  };
+
   return {
     root,
     bodyPivot,
@@ -2232,5 +2257,6 @@ export function buildKartMesh(loadout: Loadout): BuiltKart {
     setOrbitItems,
     setAntiGrav,
     setRescueDrone,
+    setWindSpeed,
   };
 }

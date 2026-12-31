@@ -5,6 +5,8 @@ import { ControlBindings, SettingsStore, formatKeyCode } from '../storage/Settin
 import { LobbyState, PublicRoomSummary } from '../net/MultiplayerManager';
 import { RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaMatchResult } from '../game/ArenaEngine';
+import { ARENA_THEMES, ArenaThemeId, getArenaTheme } from '../rendering/ArenaBuilder';
+import { OnlineGameMode } from '../net/MultiplayerManager';
 import { renderTrackPreviewCanvas } from './TrackPreview';
 
 function escHtml(raw: string): string {
@@ -16,23 +18,41 @@ function escHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+export type MainMenuTab = 'offline' | 'online' | 'settings';
+export type OnlineSubTab = 'join' | 'host';
+
 export function buildMainMenuEl(opts: {
+  activeTab: MainMenuTab;
+  onSelectTab: (tab: MainMenuTab) => void;
   playerName: string;
   charName: string;
   skinName: string;
   kartName: string;
+  arenaThemeId: ArenaThemeId;
+  onCycleArenaTheme: (dir: 1 | -1) => void;
   onChangePlayerName: (name: string) => void;
-  onMode: (mode: 'GP' | 'VS' | 'TT' | 'SPLIT' | 'ARENA' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
+  onMode: (mode: 'GP' | 'VS' | 'TT' | 'SPLIT' | 'ARENA' | 'ARENA_QUICK' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
+  onlineSubContent?: HTMLElement;
+  settingsSubContent?: HTMLElement;
 }): HTMLDivElement {
   const el = document.createElement('div');
-  el.className = 'menu-screen';
+  el.className = 'menu-screen cmd-shell';
+  const curTheme = getArenaTheme(opts.arenaThemeId);
+
   el.innerHTML = `
-    <div class="menu-brand-float">
-      <div class="logo-title">SHELLSHOCK<br/>GP</div>
-      <div class="logo-sub">World Leaders · Real Cars &amp; Bikes · Combat Karting</div>
+    <div class="cmd-topbar">
+      <div class="cmd-brand">
+        <div class="cmd-logo">SHELLSHOCK <span>GP</span></div>
+        <div class="cmd-sub">World Leaders · Cars &amp; Bikes · Combat Karting &amp; Soccar</div>
+      </div>
+      <div class="cmd-tabs">
+        <button class="cmd-tab ${opts.activeTab === 'offline' ? 'active' : ''}" data-tab="offline">🤖 Offline (Bots)</button>
+        <button class="cmd-tab ${opts.activeTab === 'online' ? 'active' : ''}" data-tab="online">🌐 Online</button>
+        <button class="cmd-tab ${opts.activeTab === 'settings' ? 'active' : ''}" data-tab="settings">⚙ Settings</button>
+      </div>
     </div>
 
-    <div class="menu-loadout-pill">
+    <div class="menu-loadout-pill" style="display:${opts.activeTab === 'offline' ? 'flex' : 'none'}">
       <div>
         <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--accent-cyan);display:flex;align-items:center;gap:6px;margin-bottom:3px">
           <span>Racer</span>
@@ -44,41 +64,66 @@ export function buildMainMenuEl(opts: {
       </div>
     </div>
 
-    <div class="menu-panel">
-      <button class="btn btn-primary menu-item" data-nav="GP"><span>🏆 Grand Prix</span><span>4 Races →</span></button>
-      <button class="btn btn-cyan menu-item" data-nav="VS"><span>🏁 VS Race</span><span>Pick Map →</span></button>
-      <div class="menu-row">
-        <button class="btn" data-nav="SPLIT" style="background:linear-gradient(135deg,#7c3aed,#ec4899);border-color:rgba(255,255,255,0.45)">🎮 2P Split</button>
-        <button class="btn" data-nav="ARENA" style="background:linear-gradient(135deg,#0369a1 0%,#ea580c 100%);border-color:rgba(255,255,255,0.5)">⚽ Turbo Strike</button>
-      </div>
-      <button class="btn menu-item" data-nav="TT"><span>⏱ Time Trial</span><span>Ghost Run →</span></button>
-      <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online</span><span>Servers &amp; Codes →</span></button>
-      <div class="menu-row">
-        <button class="btn" data-nav="GARAGE">🎨 Garage</button>
-        <button class="btn" data-nav="LEADERBOARD">🏆 Leaderboards</button>
-      </div>
-      <button class="btn btn-ghost" data-nav="SETTINGS">⚙ Settings & Controls</button>
-      <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-top:4px">
-        WASD drive · SPACE drift · Hold E shield · M mirror · C look back
-      </div>
-    </div>
+    <div class="cmd-body ${opts.activeTab === 'offline' ? 'is-offline' : 'is-panel'}" data-ref="body"></div>
   `;
 
-  const menuNameInput = el.querySelector('[data-ref="menuPlayerName"]') as HTMLInputElement | null;
-  menuNameInput?.addEventListener('input', () => {
-    opts.onChangePlayerName(menuNameInput.value);
+  const body = el.querySelector('[data-ref="body"]') as HTMLDivElement;
+
+  el.querySelectorAll('[data-tab]').forEach((b) => {
+    b.addEventListener('click', () => opts.onSelectTab((b as HTMLElement).dataset.tab as MainMenuTab));
   });
+
+  const menuNameInput = el.querySelector('[data-ref="menuPlayerName"]') as HTMLInputElement | null;
+  menuNameInput?.addEventListener('input', () => opts.onChangePlayerName(menuNameInput.value));
   menuNameInput?.addEventListener('blur', () => {
     const cleaned = menuNameInput.value.trim().slice(0, 18) || 'Racer';
     menuNameInput.value = cleaned;
     opts.onChangePlayerName(cleaned);
   });
 
-  el.querySelectorAll('[data-nav]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      opts.onMode((btn as HTMLElement).dataset.nav as Parameters<typeof opts.onMode>[0]);
+  if (opts.activeTab === 'offline') {
+    body.innerHTML = `
+      <div class="menu-panel cmd-offline-panel">
+        <button class="btn btn-primary menu-item" data-nav="GP"><span>🏆 Grand Prix</span><span>4 Races →</span></button>
+        <button class="btn btn-cyan menu-item" data-nav="VS"><span>🏁 VS Race</span><span>8 Maps →</span></button>
+        <div class="menu-row">
+          <button class="btn" data-nav="SPLIT" style="background:linear-gradient(135deg,#7c3aed,#ec4899);border-color:rgba(255,255,255,0.45)">🎮 2P Split</button>
+          <button class="btn" data-nav="TT">⏱ Time Trial</button>
+        </div>
+
+        <div class="soccer-quick-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+            <strong style="font-family:var(--font-display);font-size:15px;color:#38bdf8">⚽ TURBO STRIKE SOCCER</strong>
+            <button class="btn btn-sm btn-ghost" data-nav="ARENA" style="padding:3px 9px;font-size:11px">Match Setup</button>
+          </div>
+          <div class="theme-cycler">
+            <button class="btn btn-sm" data-theme-dir="-1" style="padding:4px 10px">◀</button>
+            <span class="theme-cycler-label">${curTheme.icon} ${escHtml(curTheme.name)}</span>
+            <button class="btn btn-sm" data-theme-dir="1" style="padding:4px 10px">▶</button>
+          </div>
+          <button class="btn btn-sm" data-nav="ARENA_QUICK" style="width:100%;margin-top:8px;background:linear-gradient(135deg,#0369a1,#ea580c);border-color:rgba(255,255,255,0.45)">Kick Off vs Bots ⚽</button>
+        </div>
+
+        <div class="menu-row">
+          <button class="btn" data-nav="GARAGE">🎨 Garage</button>
+          <button class="btn" data-nav="LEADERBOARD">🏆 Records</button>
+        </div>
+        <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-top:2px">
+          WASD drive · SPACE drift/jump · Hold E shield · M mirror · F2 FPS
+        </div>
+      </div>
+    `;
+    body.querySelectorAll('[data-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => opts.onMode((btn as HTMLElement).dataset.nav as Parameters<typeof opts.onMode>[0]));
     });
-  });
+    body.querySelectorAll('[data-theme-dir]').forEach((btn) => {
+      btn.addEventListener('click', () => opts.onCycleArenaTheme(Number((btn as HTMLElement).dataset.themeDir) as 1 | -1));
+    });
+  } else if (opts.activeTab === 'online' && opts.onlineSubContent) {
+    body.appendChild(opts.onlineSubContent);
+  } else if (opts.activeTab === 'settings' && opts.settingsSubContent) {
+    body.appendChild(opts.settingsSubContent);
+  }
 
   return el;
 }
@@ -330,6 +375,7 @@ export function buildSettingsEl(opts: {
         <div class="field-row">
           <label>Graphics Quality</label>
           <select data-field="graphicsQuality">
+            <option value="ultra_fps" ${s.graphicsQuality === 'ultra_fps' ? 'selected' : ''}>⚡ Ultra FPS (Max Speed)</option>
             <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>Low (Fastest)</option>
             <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>Medium</option>
             <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>High (Best)</option>
@@ -387,7 +433,7 @@ export function buildSettingsEl(opts: {
   });
 
   el.querySelector('[data-field="graphicsQuality"]')?.addEventListener('change', (e) => {
-    opts.settings.update({ graphicsQuality: (e.target as HTMLSelectElement).value as 'low' | 'medium' | 'high' });
+    opts.settings.update({ graphicsQuality: (e.target as HTMLSelectElement).value as 'ultra_fps' | 'low' | 'medium' | 'high' });
   });
 
   el.querySelectorAll('[data-bind]').forEach((btn) => {
@@ -415,6 +461,9 @@ export function buildSettingsEl(opts: {
 
 export function buildOnlineLobbyEl(opts: {
   lobby: LobbyState | null;
+  embedded?: boolean;
+  subTab?: OnlineSubTab;
+  onSelectSubTab?: (t: OnlineSubTab) => void;
   playerName: string;
   status: string;
   isError: boolean;
@@ -423,17 +472,42 @@ export function buildOnlineLobbyEl(opts: {
   draftRoomName: string;
   draftDescription: string;
   draftMaxPlayers: number;
+  draftGameMode: OnlineGameMode;
+  draftArenaTheme: ArenaThemeId;
+  draftArenaDuration: number;
   draftTrackId: string;
   draftCC: CCClass;
   publicRooms: PublicRoomSummary[];
   publicRoomsLoading: boolean;
   inviteUrl: string;
   onChangePlayerName: (name: string) => void;
-  onChangeDraft: (patch: { roomName?: string; description?: string; maxPlayers?: number; trackId?: string; cc?: CCClass; isPublic?: boolean }) => void;
+  onChangeDraft: (patch: {
+    roomName?: string;
+    description?: string;
+    maxPlayers?: number;
+    gameMode?: OnlineGameMode;
+    arenaTheme?: ArenaThemeId;
+    arenaDuration?: number;
+    trackId?: string;
+    cc?: CCClass;
+    isPublic?: boolean;
+  }) => void;
   onRefreshRooms: () => void;
-  onHost: (config: { roomName: string; description: string; maxPlayers: number; trackId: string; cc: CCClass; isPublic: boolean }) => void;
+  onHost: (config: {
+    roomName: string;
+    description: string;
+    maxPlayers: number;
+    gameMode: OnlineGameMode;
+    arenaTheme: ArenaThemeId;
+    arenaDuration: number;
+    trackId: string;
+    cc: CCClass;
+    isPublic: boolean;
+  }) => void;
   onJoin: (code: string) => void;
   onUpdateTrack: (trackId: string) => void;
+  onUpdateMode?: (mode: OnlineGameMode) => void;
+  onUpdateArenaTheme?: (theme: ArenaThemeId) => void;
   onUpdateCC: (cc: CCClass) => void;
   onToggleFillAI: (fill: boolean) => void;
   onTogglePublic: (isPublic: boolean) => void;
@@ -443,31 +517,36 @@ export function buildOnlineLobbyEl(opts: {
   onBack: () => void;
 }): HTMLDivElement {
   const el = document.createElement('div');
-  el.className = 'screen-overlay';
+  el.className = opts.embedded ? 'online-embedded' : 'screen-overlay';
+  const activeSub: OnlineSubTab = opts.subTab ?? 'join';
 
   if (!opts.lobby) {
     const roomsHtml = opts.publicRoomsLoading
-      ? `<div style="color:var(--text-muted);font-size:13px;padding:10px 0">Loading live public rooms from Cloudflare Edge...</div>`
+      ? `<div style="color:var(--text-muted);font-size:13px;padding:10px 0">Loading live public lobbies from Cloudflare Edge...</div>`
       : opts.publicRooms.length === 0
-        ? `<div style="color:var(--text-muted);font-size:13px;padding:10px 0">No open public rooms right now — host one and it will appear here instantly!</div>`
+        ? `<div style="color:var(--text-muted);font-size:13px;padding:10px 0">No open public lobbies right now — switch to <strong>Host Lobby</strong> to create one!</div>`
         : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px">
              ${opts.publicRooms
                .map((r) => {
-                 const tr = getTrack(r.trackId);
+                 const isSoccer = r.gameMode === 'SOCCER';
+                 const locName = isSoccer ? getArenaTheme(r.arenaTheme).name : getTrack(r.trackId).name;
+                 const modeBadge = isSoccer
+                   ? `<span class="badge" style="background:rgba(14,165,233,0.22);color:#7dd3fc;border:1px solid #38bdf8">⚽ SOCCER</span>`
+                   : `<span class="badge" style="background:rgba(249,115,22,0.22);color:#fdba74;border:1px solid #fb923c">🏁 RACE</span>`;
                  const title = escHtml(r.roomName || `${r.hostName}'s Room`);
                  const desc = r.description ? `<div class="online-room-desc">${escHtml(r.description)}</div>` : '';
                  const isFull = r.playerCount >= r.maxPlayers;
                  const action = r.inRace
-                   ? `<span class="badge badge-hard">Racing</span>`
+                   ? `<span class="badge badge-hard">In Match</span>`
                    : isFull
                      ? `<span class="badge badge-expert">Full</span>`
                      : `<button class="btn btn-sm btn-cyan" data-join-room="${escHtml(r.roomCode)}">Join →</button>`;
                  return `
                    <div class="item-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px">
                      <div style="min-width:0">
-                       <div class="item-card-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title} <span style="color:var(--accent-gold);font-family:monospace">#${escHtml(r.roomCode)}</span></div>
+                       <div class="item-card-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${modeBadge} <span>${title}</span> <span style="color:var(--accent-gold);font-family:monospace">#${escHtml(r.roomCode)}</span></div>
                        ${desc}
-                       <div class="item-card-sub">Host: ${escHtml(r.hostName)} · ${escHtml(tr.name)} · ${r.cc}cc · ${r.playerCount}/${r.maxPlayers}</div>
+                       <div class="item-card-sub">Host: ${escHtml(r.hostName)} · ${escHtml(locName)}${isSoccer ? '' : ` · ${r.cc}cc`} · ${r.playerCount}/${r.maxPlayers}</div>
                      </div>
                      ${action}
                    </div>`;
@@ -475,121 +554,118 @@ export function buildOnlineLobbyEl(opts: {
                .join('')}
            </div>`;
 
+    const isSoccerDraft = opts.draftGameMode === 'SOCCER';
     el.innerHTML = `
-      <div class="screen-header" style="margin-bottom:12px">
-        <div>
-          <div class="screen-title">ONLINE MULTIPLAYER</div>
-          <div style="font-size:12px;color:var(--text-muted)">Cloudflare Edge WebSockets — works across all networks &amp; standalone downloads!</div>
-        </div>
-        <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
-      </div>
+      ${opts.embedded ? '' : `<div class="screen-header" style="margin-bottom:12px"><div><div class="screen-title">ONLINE MULTIPLAYER</div><div style="font-size:12px;color:var(--text-muted)">Race &amp; Soccer lobbies synced globally on Cloudflare Edge!</div></div><button class="btn btn-sm btn-ghost" data-act="back">← Back</button></div>`}
 
       <div class="card online-profile-bar">
-        <label class="online-label" style="margin:0;white-space:nowrap">Your Racer Name</label>
-        <input type="text" class="online-input" style="max-width:260px" maxlength="18" data-ref="playerName" value="${escHtml(opts.playerName)}" placeholder="Racer" />
-        <span style="font-size:12px;color:var(--text-muted)">Shown above your kart, in lobbies &amp; on leaderboards.</span>
+        <label class="online-label" style="margin:0;white-space:nowrap">Username / Racer Name</label>
+        <input type="text" class="online-input" style="max-width:240px" maxlength="18" data-ref="playerName" value="${escHtml(opts.playerName)}" placeholder="Racer" />
+        <div class="online-subtabs">
+          <button class="btn btn-sm ${activeSub === 'join' ? 'btn-cyan' : 'btn-ghost'}" data-subtab="join">🔍 Join Lobby (${opts.publicRooms.length})</button>
+          <button class="btn btn-sm ${activeSub === 'host' ? 'btn-primary' : 'btn-ghost'}" data-subtab="host">➕ Host Lobby</button>
+        </div>
       </div>
 
-      <div class="online-split-grid">
-        <div class="card" style="display:flex;flex-direction:column;gap:9px">
-          <div style="font-family:var(--font-display);font-size:21px;color:var(--accent-gold)">HOST A SERVER</div>
-          <div>
-            <label class="online-label">Server Name</label>
-            <input type="text" class="online-input" maxlength="36" data-ref="roomName" value="${escHtml(opts.draftRoomName)}" placeholder="e.g. Friday Night Chaos GP" />
+      ${activeSub === 'join' ? `
+        <div class="card" style="max-width:960px;margin:0 auto 12px;width:100%">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:10px;flex-wrap:wrap">
+            <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-cyan)">ALL LIVE LOBBIES</div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <input type="text" maxlength="6" placeholder="CODE" data-ref="code"
+                style="width:110px;text-align:center;font-family:var(--font-display);font-size:16px;letter-spacing:0.14em;text-transform:uppercase;padding:6px 8px;border-radius:9px;border:1.5px solid var(--border);background:rgba(0,0,0,0.45);color:#fff" />
+              <button class="btn btn-sm btn-gold" data-act="join">Join Code</button>
+              <button class="btn btn-sm" data-act="refresh">🔄 Refresh</button>
+            </div>
           </div>
-          <div>
-            <label class="online-label">Server Description</label>
-            <input type="text" class="online-input" maxlength="96" data-ref="roomDesc" value="${escHtml(opts.draftDescription)}" placeholder="e.g. 200cc Predator chaos, all welcome!" />
+          ${roomsHtml}
+        </div>
+      ` : `
+        <div class="card" style="max-width:740px;margin:0 auto 12px;width:100%;display:flex;flex-direction:column;gap:11px">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <div style="font-family:var(--font-display);font-size:21px;color:var(--accent-gold)">HOST NEW LOBBY</div>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm ${!isSoccerDraft ? 'btn-primary' : 'btn-ghost'}" data-mode-pick="RACE">🏁 Race</button>
+              <button class="btn btn-sm ${isSoccerDraft ? 'btn-cyan' : 'btn-ghost'}" data-mode-pick="SOCCER">⚽ Soccer</button>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <div>
+              <label class="online-label">Lobby Name</label>
+              <input type="text" class="online-input" maxlength="36" data-ref="roomName" value="${escHtml(opts.draftRoomName)}" placeholder="${isSoccerDraft ? 'e.g. Late Night 2v2 Soccer' : 'e.g. Friday Night Chaos GP'}" />
+            </div>
+            <div>
+              <label class="online-label">Lobby Description</label>
+              <input type="text" class="online-input" maxlength="96" data-ref="roomDesc" value="${escHtml(opts.draftDescription)}" placeholder="e.g. Friendly lobby, all welcome!" />
+            </div>
           </div>
           <div class="online-mini-row">
             <div>
-              <label class="online-label">Track</label>
-              <select class="online-input" data-ref="draftTrack">
-                ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === opts.draftTrackId ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
-              </select>
+              <label class="online-label">${isSoccerDraft ? 'Stadium Background' : 'Track'}</label>
+              ${isSoccerDraft ? `
+                <select class="online-input" data-ref="draftArenaTheme">
+                  ${ARENA_THEMES.map((t) => `<option value="${t.id}" ${t.id === opts.draftArenaTheme ? 'selected' : ''}>${t.icon} ${escHtml(t.name)}</option>`).join('')}
+                </select>
+              ` : `
+                <select class="online-input" data-ref="draftTrack">
+                  ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === opts.draftTrackId ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
+                </select>
+              `}
             </div>
             <div>
-              <label class="online-label">Class</label>
-              <select class="online-input" data-ref="draftCC">
-                ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === opts.draftCC ? 'selected' : ''}>${c}cc</option>`).join('')}
-              </select>
+              <label class="online-label">${isSoccerDraft ? 'Match Length' : 'Speed Class'}</label>
+              ${isSoccerDraft ? `
+                <select class="online-input" data-ref="draftDuration">
+                  <option value="120" ${opts.draftArenaDuration === 120 ? 'selected' : ''}>2:00</option>
+                  <option value="180" ${opts.draftArenaDuration === 180 ? 'selected' : ''}>3:00</option>
+                  <option value="300" ${opts.draftArenaDuration === 300 ? 'selected' : ''}>5:00</option>
+                </select>
+              ` : `
+                <select class="online-input" data-ref="draftCC">
+                  ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === opts.draftCC ? 'selected' : ''}>${c}cc</option>`).join('')}
+                </select>
+              `}
             </div>
             <div>
               <label class="online-label">Max Players</label>
               <select class="online-input" data-ref="draftMax">
-                ${[2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${n === opts.draftMaxPlayers ? 'selected' : ''}>${n}</option>`).join('')}
+                ${(isSoccerDraft ? [2, 4, 6] : [2, 3, 4, 5, 6, 7, 8]).map((n) => `<option value="${n}" ${n === opts.draftMaxPlayers ? 'selected' : ''}>${n} Players</option>`).join('')}
               </select>
             </div>
           </div>
-          <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#e2e8f0;cursor:pointer;margin-top:2px">
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#e2e8f0;cursor:pointer">
             <input type="checkbox" data-ref="createPublic" ${opts.createPublic ? 'checked' : ''} />
-            List in Public Room Browser
+            List publicly in Join Lobby browser
           </label>
-          <button class="btn btn-primary" data-act="host">Create Online Server</button>
+          <button class="btn btn-primary" style="font-size:16px" data-act="host">🚀 Create ${isSoccerDraft ? 'Soccer' : 'Race'} Lobby</button>
         </div>
+      `}
 
-        <div class="card" style="text-align:center;display:flex;flex-direction:column;justify-content:center;gap:12px">
-          <div style="font-family:var(--font-display);font-size:21px;color:var(--accent-cyan)">JOIN BY CODE</div>
-          <p style="font-size:13px;color:var(--text-muted);margin:0">Got a 4-character invite code from a friend? Enter it below or click a live public server.</p>
-          <input type="text" maxlength="6" placeholder="CODE" data-ref="code"
-            style="text-align:center;font-family:var(--font-display);font-size:28px;letter-spacing:0.2em;text-transform:uppercase;padding:10px;border-radius:12px;border:2px solid var(--border);background:rgba(0,0,0,0.45);color:#fff" />
-          <button class="btn btn-cyan" data-act="join">Join Room</button>
-        </div>
-      </div>
-
-      <div class="card" style="max-width:960px;margin:0 auto 10px;width:100%">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-          <div style="font-family:var(--font-display);font-size:17px;color:var(--accent-cyan)">PUBLIC SERVERS</div>
-          <button class="btn btn-sm" data-act="refresh">🔄 Refresh</button>
-        </div>
-        ${roomsHtml}
-      </div>
-
-      <div style="text-align:center;font-size:13px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${escHtml(opts.status)}</div>
+      <div style="text-align:center;font-size:12.5px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${escHtml(opts.status)}</div>
     `;
 
     const nameIn = el.querySelector('[data-ref="playerName"]') as HTMLInputElement;
     nameIn.addEventListener('input', () => opts.onChangePlayerName(nameIn.value));
-    const rnIn = el.querySelector('[data-ref="roomName"]') as HTMLInputElement;
-    const rdIn = el.querySelector('[data-ref="roomDesc"]') as HTMLInputElement;
-    const dtSel = el.querySelector('[data-ref="draftTrack"]') as HTMLSelectElement;
-    const dcSel = el.querySelector('[data-ref="draftCC"]') as HTMLSelectElement;
-    const dmSel = el.querySelector('[data-ref="draftMax"]') as HTMLSelectElement;
-    const pubChk = el.querySelector('[data-ref="createPublic"]') as HTMLInputElement;
-
-    rnIn.addEventListener('input', () => opts.onChangeDraft({ roomName: rnIn.value }));
-    rdIn.addEventListener('input', () => opts.onChangeDraft({ description: rdIn.value }));
-    dtSel.addEventListener('change', () => opts.onChangeDraft({ trackId: dtSel.value }));
-    dcSel.addEventListener('change', () => opts.onChangeDraft({ cc: Number(dcSel.value) as CCClass }));
-    dmSel.addEventListener('change', () => opts.onChangeDraft({ maxPlayers: Number(dmSel.value) }));
-    pubChk.addEventListener('change', () => opts.onChangeDraft({ isPublic: pubChk.checked }));
-
-    el.querySelector('[data-act="host"]')!.addEventListener('click', () => {
-      const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
-      opts.onChangePlayerName(cleanPlayer);
-      opts.onHost({
-        roomName: rnIn.value.trim(),
-        description: rdIn.value.trim(),
-        maxPlayers: Number(dmSel.value) || 8,
-        trackId: dtSel.value,
-        cc: Number(dcSel.value) as CCClass,
-        isPublic: pubChk.checked,
+    el.querySelectorAll('[data-subtab]').forEach((b) => {
+      b.addEventListener('click', () => opts.onSelectSubTab?.((b as HTMLElement).dataset.subtab as OnlineSubTab));
+    });
+    el.querySelectorAll('[data-mode-pick]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const gm = (b as HTMLElement).dataset.modePick as OnlineGameMode;
+        opts.onChangeDraft({ gameMode: gm, maxPlayers: gm === 'SOCCER' ? Math.min(6, opts.draftMaxPlayers) : opts.draftMaxPlayers });
       });
     });
 
-    const codeInput = el.querySelector('[data-ref="code"]') as HTMLInputElement;
-    el.querySelector('[data-act="join"]')!.addEventListener('click', () => {
-      const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
-      opts.onChangePlayerName(cleanPlayer);
-      opts.onJoin(codeInput.value);
-    });
-    codeInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
+    const codeInput = el.querySelector('[data-ref="code"]') as HTMLInputElement | null;
+    if (codeInput) {
+      const doJoin = () => {
         const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
         opts.onChangePlayerName(cleanPlayer);
         opts.onJoin(codeInput.value);
-      }
-    });
+      };
+      el.querySelector('[data-act="join"]')?.addEventListener('click', doJoin);
+      codeInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doJoin(); });
+    }
     el.querySelector('[data-act="refresh"]')?.addEventListener('click', opts.onRefreshRooms);
     el.querySelectorAll('[data-join-room]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -598,16 +674,52 @@ export function buildOnlineLobbyEl(opts: {
         opts.onJoin((btn as HTMLElement).dataset.joinRoom!);
       });
     });
-    el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
+
+    const rnIn = el.querySelector('[data-ref="roomName"]') as HTMLInputElement | null;
+    const rdIn = el.querySelector('[data-ref="roomDesc"]') as HTMLInputElement | null;
+    const dtSel = el.querySelector('[data-ref="draftTrack"]') as HTMLSelectElement | null;
+    const daSel = el.querySelector('[data-ref="draftArenaTheme"]') as HTMLSelectElement | null;
+    const ddSel = el.querySelector('[data-ref="draftDuration"]') as HTMLSelectElement | null;
+    const dcSel = el.querySelector('[data-ref="draftCC"]') as HTMLSelectElement | null;
+    const dmSel = el.querySelector('[data-ref="draftMax"]') as HTMLSelectElement | null;
+    const pubChk = el.querySelector('[data-ref="createPublic"]') as HTMLInputElement | null;
+
+    rnIn?.addEventListener('input', () => opts.onChangeDraft({ roomName: rnIn.value }));
+    rdIn?.addEventListener('input', () => opts.onChangeDraft({ description: rdIn.value }));
+    dtSel?.addEventListener('change', () => opts.onChangeDraft({ trackId: dtSel.value }));
+    daSel?.addEventListener('change', () => opts.onChangeDraft({ arenaTheme: daSel.value as ArenaThemeId }));
+    ddSel?.addEventListener('change', () => opts.onChangeDraft({ arenaDuration: Number(ddSel.value) }));
+    dcSel?.addEventListener('change', () => opts.onChangeDraft({ cc: Number(dcSel.value) as CCClass }));
+    dmSel?.addEventListener('change', () => opts.onChangeDraft({ maxPlayers: Number(dmSel.value) }));
+    pubChk?.addEventListener('change', () => opts.onChangeDraft({ isPublic: pubChk.checked }));
+
+    el.querySelector('[data-act="host"]')?.addEventListener('click', () => {
+      const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
+      opts.onChangePlayerName(cleanPlayer);
+      opts.onHost({
+        roomName: rnIn?.value.trim() ?? opts.draftRoomName,
+        description: rdIn?.value.trim() ?? opts.draftDescription,
+        maxPlayers: Number(dmSel?.value) || opts.draftMaxPlayers,
+        gameMode: opts.draftGameMode,
+        arenaTheme: (daSel?.value as ArenaThemeId) || opts.draftArenaTheme,
+        arenaDuration: Number(ddSel?.value) || opts.draftArenaDuration,
+        trackId: dtSel?.value || opts.draftTrackId,
+        cc: (Number(dcSel?.value) as CCClass) || opts.draftCC,
+        isPublic: pubChk ? pubChk.checked : opts.createPublic,
+      });
+    });
+
+    el.querySelector('[data-act="back"]')?.addEventListener('click', opts.onBack);
     return el;
   }
 
   const l = opts.lobby;
   const maxP = l.maxPlayers || 8;
+  const isSoccerLobby = l.gameMode === 'SOCCER';
   el.innerHTML = `
     <div class="screen-header">
       <div style="min-width:0">
-        <div class="screen-title">${escHtml(l.roomName || 'ONLINE LOBBY')}</div>
+        <div class="screen-title">${isSoccerLobby ? '⚽' : '🏁'} ${escHtml(l.roomName || 'ONLINE LOBBY')}</div>
         ${l.description ? `<div style="font-size:13px;color:#e2e8f0;margin-top:2px">${escHtml(l.description)}</div>` : ''}
         <div style="font-size:12px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${escHtml(opts.status)}</div>
       </div>
@@ -622,6 +734,13 @@ export function buildOnlineLobbyEl(opts: {
           <button class="btn btn-sm" style="flex:1" data-act="copy">📋 Copy Code</button>
           <button class="btn btn-sm btn-cyan" style="flex:1" data-act="copy-link">🔗 Copy Link</button>
         </div>
+        <div class="field-row" style="margin-bottom:2px">
+          <label>Mode</label>
+          <select data-ref="lobbyMode" ${opts.isHost ? '' : 'disabled'}>
+            <option value="RACE" ${!isSoccerLobby ? 'selected' : ''}>🏁 Race</option>
+            <option value="SOCCER" ${isSoccerLobby ? 'selected' : ''}>⚽ Soccer</option>
+          </select>
+        </div>
         <div>
           <label class="online-label">Server Name</label>
           <input type="text" class="online-input" maxlength="36" data-ref="lobbyRoomName" value="${escHtml(l.roomName || '')}" ${opts.isHost ? '' : 'disabled'} />
@@ -630,42 +749,43 @@ export function buildOnlineLobbyEl(opts: {
           <label class="online-label">Server Description</label>
           <input type="text" class="online-input" maxlength="96" data-ref="lobbyDesc" value="${escHtml(l.description || '')}" ${opts.isHost ? '' : 'disabled'} />
         </div>
-        ${
-          opts.isHost
-            ? `<button class="btn btn-sm" data-act="save-server">Save Server Info</button>`
-            : ''
-        }
-        <div class="field-row" style="margin-bottom:4px">
-          <label>Track</label>
-          <select data-ref="track" ${opts.isHost ? '' : 'disabled'}>
-            ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === l.trackId ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
-          </select>
-        </div>
-        <div class="field-row" style="margin-bottom:4px">
-          <label>Class</label>
-          <select data-ref="cc" ${opts.isHost ? '' : 'disabled'}>
-            ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === l.cc ? 'selected' : ''}>${c}cc</option>`).join('')}
-          </select>
-        </div>
+        ${opts.isHost ? `<button class="btn btn-sm" data-act="save-server">Save Server Info</button>` : ''}
+        ${isSoccerLobby ? `
+          <div class="field-row" style="margin-bottom:4px">
+            <label>Stadium</label>
+            <select data-ref="arenaTheme" ${opts.isHost ? '' : 'disabled'}>
+              ${ARENA_THEMES.map((t) => `<option value="${t.id}" ${t.id === l.arenaTheme ? 'selected' : ''}>${t.icon} ${escHtml(t.name)}</option>`).join('')}
+            </select>
+          </div>
+        ` : `
+          <div class="field-row" style="margin-bottom:4px">
+            <label>Track</label>
+            <select data-ref="track" ${opts.isHost ? '' : 'disabled'}>
+              ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === l.trackId ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field-row" style="margin-bottom:4px">
+            <label>Class</label>
+            <select data-ref="cc" ${opts.isHost ? '' : 'disabled'}>
+              ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === l.cc ? 'selected' : ''}>${c}cc</option>`).join('')}
+            </select>
+          </div>
+        `}
         <div class="field-row" style="margin-bottom:4px">
           <label>Max Players</label>
           <select data-ref="maxPlayers" ${opts.isHost ? '' : 'disabled'}>
-            ${[2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${n === maxP ? 'selected' : ''}>${n}</option>`).join('')}
+            ${(isSoccerLobby ? [2, 4, 6] : [2, 3, 4, 5, 6, 7, 8]).map((n) => `<option value="${n}" ${n === maxP ? 'selected' : ''}>${n}</option>`).join('')}
           </select>
         </div>
         <div class="field-row" style="margin-bottom:4px">
-          <label>Fill Empty Slots with AI</label>
+          <label>Fill Empty Slots with Bots</label>
           <input type="checkbox" data-ref="ai" ${l.fillAI ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
         </div>
         <div class="field-row" style="margin-bottom:4px">
           <label>List in Public Browser</label>
           <input type="checkbox" data-ref="pub" ${l.isPublic ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
         </div>
-        ${
-          opts.isHost
-            ? `<button class="btn btn-primary" data-act="start">Start Online Race!</button>`
-            : `<div style="text-align:center;font-size:13px;color:var(--text-muted)">Waiting for host to start...</div>`
-        }
+        ${opts.isHost ? `<button class="btn btn-primary" data-act="start">Start ${isSoccerLobby ? 'Soccer Match ⚽' : 'Online Race 🏁'}</button>` : `<div style="text-align:center;font-size:13px;color:var(--text-muted)">Waiting for host to start...</div>`}
       </div>
 
       <div class="card" style="display:flex;flex-direction:column;gap:12px">
@@ -678,12 +798,17 @@ export function buildOnlineLobbyEl(opts: {
         </div>
         <div class="player-slot-list">
           ${l.players
-            .map((p) => {
+            .map((p, idx) => {
               const ch = getCharacter(p.loadout.characterId);
               const kt = getKart(p.loadout.kartId);
+              const teamTag = isSoccerLobby
+                ? idx % 2 === 0
+                  ? `<span style="color:#38bdf8;font-size:11px;font-weight:800">BLUE</span>`
+                  : `<span style="color:#fb923c;font-size:11px;font-weight:800">ORANGE</span>`
+                : '';
               return `
                 <div class="item-card selected">
-                  <div class="item-card-title">${escHtml(p.name)} ${p.isHost ? '👑' : ''}</div>
+                  <div class="item-card-title" style="display:flex;justify-content:space-between;align-items:center"><span>${escHtml(p.name)} ${p.isHost ? '👑' : ''}</span>${teamTag}</div>
                   <div class="item-card-sub">${escHtml(ch.name)} · ${escHtml(kt.name)}</div>
                 </div>
               `;
@@ -725,6 +850,8 @@ export function buildOnlineLobbyEl(opts: {
   el.querySelector('[data-act="update-name"]')?.addEventListener('click', applyName);
   lpn.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyName(); });
 
+  el.querySelector('[data-ref="lobbyMode"]')?.addEventListener('change', (e) => opts.onUpdateMode?.((e.target as HTMLSelectElement).value as OnlineGameMode));
+  el.querySelector('[data-ref="arenaTheme"]')?.addEventListener('change', (e) => opts.onUpdateArenaTheme?.((e.target as HTMLSelectElement).value as ArenaThemeId));
   el.querySelector('[data-ref="track"]')?.addEventListener('change', (e) => opts.onUpdateTrack((e.target as HTMLSelectElement).value));
   el.querySelector('[data-ref="cc"]')?.addEventListener('change', (e) => opts.onUpdateCC(Number((e.target as HTMLSelectElement).value) as CCClass));
   el.querySelector('[data-ref="maxPlayers"]')?.addEventListener('change', (e) => opts.onUpdateServerInfo({ maxPlayers: Number((e.target as HTMLSelectElement).value) }));
@@ -823,6 +950,8 @@ export function buildArenaSetupEl(opts: {
   teamSize: 0 | 1 | 2 | 3;
   matchSeconds: number;
   difficulty: ArenaDifficulty;
+  themeId: ArenaThemeId;
+  onSelectTheme: (id: ArenaThemeId) => void;
   onSelectSize: (sz: 0 | 1 | 2 | 3) => void;
   onSelectLength: (sec: number) => void;
   onSelectDifficulty: (d: ArenaDifficulty) => void;
@@ -853,14 +982,25 @@ export function buildArenaSetupEl(opts: {
         .map(
           (f) => `
           <div class="card track-card ${opts.teamSize === f.sz ? 'selected' : ''}" data-sz="${f.sz}">
-            <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-gold)">${f.title}</div>
-            <div style="font-size:13px;color:var(--text-muted)">${f.sub}</div>
+            <div style="font-family:var(--font-display);font-size:22px;color:var(--accent-gold)">${f.title}</div>
+            <div style="font-size:12px;color:var(--text-muted)">${f.sub}</div>
           </div>`
         )
         .join('')}
     </div>
 
-    <div class="card" style="margin-top:18px;max-width:980px;display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:space-between">
+    <div style="font-family:var(--font-display);font-size:15px;color:var(--accent-cyan);margin:14px 0 8px">STADIUM BACKGROUND (or press B in-match)</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:8px;max-width:980px">
+      ${ARENA_THEMES.map(
+        (t) => `
+        <div class="item-card ${opts.themeId === t.id ? 'selected' : ''}" data-arena-theme="${t.id}" style="cursor:pointer">
+          <div class="item-card-title">${t.icon} ${escHtml(t.name)}</div>
+          <div class="item-card-sub">${escHtml(t.subtitle)}</div>
+        </div>`
+      ).join('')}
+    </div>
+
+    <div class="card" style="margin-top:14px;max-width:980px;display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:space-between">
       <div style="display:flex;gap:8px;align-items:center">
         <strong style="font-size:12px;color:var(--accent-cyan);text-transform:uppercase">Length:</strong>
         ${[120, 180, 300]
@@ -875,15 +1015,14 @@ export function buildArenaSetupEl(opts: {
       </div>
     </div>
 
-    <div class="card" style="margin-top:14px;max-width:980px;font-size:13px;color:#cbd5e1">
-      <strong>Controls:</strong> <code>WASD / Arrows</code> Drive &amp; Air Pitch · <code>SPACE</code> Jump / Double-Jump / Directional Flip · <code>E / Right-Click</code> Rocket Boost · <code>SHIFT</code> Powerslide · <code>C / Tab</code> Toggle Ball Cam
-    </div>
-
-    <div style="margin-top:auto;padding-top:18px;display:flex;justify-content:flex-end">
-      <button class="btn btn-primary" style="font-size:20px;padding:14px 42px" data-act="start">Kick Off! ⚽</button>
+    <div style="margin-top:auto;padding-top:14px;display:flex;justify-content:flex-end">
+      <button class="btn btn-primary" style="font-size:19px;padding:13px 38px" data-act="start">Kick Off! ⚽</button>
     </div>
   `;
 
+  el.querySelectorAll('[data-arena-theme]').forEach((c) =>
+    c.addEventListener('click', () => opts.onSelectTheme((c as HTMLElement).dataset.arenaTheme as ArenaThemeId))
+  );
   el.querySelectorAll('[data-sz]').forEach((c) =>
     c.addEventListener('click', () => opts.onSelectSize(Number((c as HTMLElement).dataset.sz) as 0 | 1 | 2 | 3))
   );

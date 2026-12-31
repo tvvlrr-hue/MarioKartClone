@@ -1573,3 +1573,147 @@ body.photo-mode .profiler-overlay {
 body.photo-mode .photo-mode-pill {
   display: block !important;
 }
+
+/* ===== v3.0.0: 3-Tab Command Shell & Soccer Quick Card ===== */
+.menu-screen.cmd-shell {
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  padding: 20px 30px;
+}
+
+.cmd-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding-right: 205px;
+  flex-wrap: wrap;
+  z-index: 12;
+}
+
+.cmd-logo {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: clamp(26px, 3.4vw, 38px);
+  line-height: 0.95;
+  letter-spacing: -0.02em;
+  color: #fff;
+  text-shadow: 0 4px 16px rgba(0, 0, 0, 0.7);
+}
+
+.cmd-logo span {
+  background: linear-gradient(135deg, #ffd13b, #ff4438);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.cmd-sub {
+  font-size: 11px;
+  color: var(--accent-cyan);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  margin-top: 2px;
+}
+
+.cmd-tabs {
+  display: inline-flex;
+  gap: 6px;
+  padding: 5px;
+  background: rgba(8, 13, 30, 0.82);
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  backdrop-filter: blur(10px);
+}
+
+.cmd-tab {
+  padding: 9px 18px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cmd-tab:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.cmd-tab.active {
+  background: linear-gradient(135deg, #0284c7 0%, #38bdf8 100%);
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(56, 189, 248, 0.35);
+}
+
+.cmd-body.is-offline {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.cmd-offline-panel {
+  pointer-events: auto;
+}
+
+.cmd-body.is-panel {
+  flex: 1;
+  margin-top: 14px;
+  padding: 18px 22px;
+  background: rgba(6, 10, 24, 0.86);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  backdrop-filter: blur(14px);
+  overflow-y: auto;
+}
+
+.cmd-body.is-panel .screen-overlay {
+  background: transparent;
+  backdrop-filter: none;
+  padding: 0;
+}
+
+.soccer-quick-card {
+  background: rgba(8, 16, 36, 0.84);
+  border: 1.5px solid rgba(56, 189, 248, 0.42);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+
+.theme-cycler {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.38);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.theme-cycler-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.online-subtabs {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.online-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

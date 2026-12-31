@@ -8,7 +8,8 @@ import { LeaderboardStore } from '../storage/LeaderboardStore';
 import { ShowroomScene } from '../rendering/ShowroomScene';
 import { RaceEngine, RaceMode, RaceParticipant, RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaEngine, ArenaMatchResult } from '../game/ArenaEngine';
-import { AIRacerSlot, LobbyState, MultiplayerManager, PublicRoomSummary } from '../net/MultiplayerManager';
+import { AIRacerSlot, LobbyState, MultiplayerManager, OnlineGameMode, PublicRoomSummary } from '../net/MultiplayerManager';
+import { ARENA_THEMES, ArenaThemeId } from '../rendering/ArenaBuilder';
 import { GarageUI } from './GarageUI';
 import { HUD } from './HUD';
 import { ArenaHUD } from './ArenaHUD';
@@ -17,6 +18,8 @@ import { DebugSandbox } from './DebugSandbox';
 import { ProfilerOverlay } from './ProfilerOverlay';
 import { WEATHER_CYCLE_ORDER, WeatherMode } from '../rendering/WeatherSystem';
 import {
+  MainMenuTab,
+  OnlineSubTab,
   buildArenaResultsEl,
   buildArenaSetupEl,
   buildLeaderboardEl,
@@ -60,7 +63,13 @@ export class AppController {
   private arenaTeamSize: 0 | 1 | 2 | 3 = 2;
   private arenaLengthSec = 180;
   private arenaDifficulty: ArenaDifficulty = 'pro';
+  private arenaThemeId: ArenaThemeId = 'cyber_dome';
   private lastArenaResult: ArenaMatchResult | null = null;
+  private menuTab: MainMenuTab = 'offline';
+  private onlineSubTab: OnlineSubTab = 'join';
+  private draftGameMode: OnlineGameMode = 'RACE';
+  private draftArenaTheme: ArenaThemeId = 'cyber_dome';
+  private draftArenaDuration = 180;
 
   private gpIndex = 0;
   private gpPoints = new Map<string, { name: string; points: number; isLocal: boolean }>();
@@ -133,9 +142,20 @@ export class AppController {
         else logger.info('NET', msg);
         if (this.screen === 'online') this.renderScreen();
       },
-      onRaceStart: (lobby) => this.startOnlineRace(lobby),
+      onRaceStart: (lobby) => {
+        if (lobby.gameMode === 'SOCCER') this.startOnlineArena(lobby);
+        else this.startOnlineRace(lobby);
+      },
       onRemoteState: (st) => this.raceEngine?.applyRemoteState(st),
       onRemoteStates: (list) => this.raceEngine?.applyRemoteStates(list),
+      onRemoteArenaState: (st) => this.arenaEngine?.applyRemoteArenaState(st),
+      onRemoteArenaCar: (c) => this.arenaEngine?.applyRemoteArenaCar(c),
+      onArenaFinish: (res) => {
+        if (res && typeof res === 'object') {
+          this.lastArenaResult = res as ArenaMatchResult;
+          this.showScreen('arenaResults');
+        }
+      },
       onRemoteItem: (a) => this.raceEngine?.applyRemoteItemAction(a),
       onRemoteFinish: (id, timeMs, bestLapMs) => this.raceEngine?.applyRemoteFinish(id, timeMs, bestLapMs),
       onFinishCountdown: (endsAt) => this.raceEngine?.setFinishCountdown(endsAt),
@@ -172,8 +192,12 @@ export class AppController {
       if (modeParam === 'ARENA') {
         const ts = Number(params.get('teamSize') ?? 2);
         const teamSize = ([0, 1, 2, 3].includes(ts) ? ts : 2) as 0 | 1 | 2 | 3;
+        const themeParam = params.get('arenaTheme') as ArenaThemeId | null;
+        if (themeParam && ARENA_THEMES.some((t) => t.id === themeParam)) {
+          this.arenaThemeId = themeParam;
+        }
         this.arenaTeamSize = teamSize;
-        logger.info('PLAYTEST', `Autostart ARENA -> ${teamSize}v${teamSize}, bot=${botMode}, skipCountdown=${skipCountdown}`);
+        logger.info('PLAYTEST', `Autostart ARENA -> ${teamSize}v${teamSize}, theme=${this.arenaThemeId}, bot=${botMode}, skipCountdown=${skipCountdown}`);
         this.startArena({ botMode, skipCountdown });
       } else {
         const trackParam = params.get('track') || TRACKS[0].id;
@@ -193,11 +217,18 @@ export class AppController {
       }
     } else if (params.get('join')) {
       const code = params.get('join')!.trim().toUpperCase();
+      this.menuTab = 'online';
       this.ensureShowroom();
       this.showScreen('online');
       const s = this.settings.get();
       logger.info('NET', `Auto-joining room from invite link: ${code}`);
       this.mp.joinRoom(code, s.playerName, s.lastLoadout);
+    } else if (params.get('tab') === 'online') {
+      this.menuTab = 'online';
+      this.onlineSubTab = 'join';
+      this.ensureShowroom();
+      this.showScreen('menu');
+      this.refreshPublicRooms();
     } else {
       this.ensureShowroom();
       this.showScreen('menu');
@@ -287,11 +318,150 @@ export class AppController {
     if (this.screen === 'menu') {
       const ch = getCharacter(s.lastLoadout.characterId);
       const kt = getKart(s.lastLoadout.kartId);
+
+      const makeOnlineEl = (embedded: boolean) =>
+        buildOnlineLobbyEl({
+          lobby: this.mp.lobby,
+          embedded,
+          subTab: this.onlineSubTab,
+          onSelectSubTab: (t) => {
+            this.audio.playUI('click');
+            this.onlineSubTab = t;
+            this.renderScreen();
+          },
+          playerName: s.playerName,
+          status: this.onlineStatus,
+          isError: this.onlineError,
+          isHost: this.mp.isHost,
+          createPublic: this.createPublicRoom,
+          draftRoomName: this.draftRoomName,
+          draftDescription: this.draftDescription,
+          draftMaxPlayers: this.draftMaxPlayers,
+          draftGameMode: this.draftGameMode,
+          draftArenaTheme: this.draftArenaTheme,
+          draftArenaDuration: this.draftArenaDuration,
+          draftTrackId: this.selectedTrackId,
+          draftCC: this.selectedCC,
+          publicRooms: this.publicRooms,
+          publicRoomsLoading: this.publicRoomsLoading,
+          inviteUrl: this.mp.getInviteUrl(),
+          onChangePlayerName: (name) => {
+            const clean = name.trim().slice(0, 18) || 'Racer';
+            this.settings.update({ playerName: clean });
+            if (this.mp.lobby) this.mp.updateLocalPlayer(clean, this.settings.get().lastLoadout, true);
+          },
+          onChangeDraft: (patch) => {
+            let needRerender = false;
+            if (patch.roomName !== undefined) this.draftRoomName = patch.roomName;
+            if (patch.description !== undefined) this.draftDescription = patch.description;
+            if (patch.maxPlayers !== undefined) this.draftMaxPlayers = patch.maxPlayers;
+            if (patch.gameMode !== undefined && patch.gameMode !== this.draftGameMode) {
+              this.draftGameMode = patch.gameMode;
+              needRerender = true;
+            }
+            if (patch.arenaTheme !== undefined) this.draftArenaTheme = patch.arenaTheme;
+            if (patch.arenaDuration !== undefined) this.draftArenaDuration = patch.arenaDuration;
+            if (patch.trackId !== undefined) this.selectedTrackId = patch.trackId;
+            if (patch.cc !== undefined) this.selectedCC = patch.cc;
+            if (patch.isPublic !== undefined) this.createPublicRoom = patch.isPublic;
+            if (needRerender) this.renderScreen();
+          },
+          onRefreshRooms: () => {
+            this.audio.playUI('click');
+            this.refreshPublicRooms();
+          },
+          onHost: (cfg) => {
+            this.audio.playUI('select');
+            this.draftRoomName = cfg.roomName;
+            this.draftDescription = cfg.description;
+            this.draftMaxPlayers = cfg.maxPlayers;
+            this.draftGameMode = cfg.gameMode;
+            this.draftArenaTheme = cfg.arenaTheme;
+            this.draftArenaDuration = cfg.arenaDuration;
+            this.selectedTrackId = cfg.trackId;
+            this.selectedCC = cfg.cc;
+            this.createPublicRoom = cfg.isPublic;
+            const cur = this.settings.get();
+            this.screen = 'online';
+            this.mp.hostRoom(cur.playerName, cur.lastLoadout, {
+              gameMode: cfg.gameMode,
+              arenaTheme: cfg.arenaTheme,
+              arenaDuration: cfg.arenaDuration,
+              trackId: cfg.trackId,
+              cc: cfg.cc,
+              isPublic: cfg.isPublic,
+              fillAI: true,
+              roomName: cfg.roomName,
+              description: cfg.description,
+              maxPlayers: cfg.maxPlayers,
+            });
+          },
+          onJoin: (code) => {
+            this.audio.playUI('select');
+            const cur = this.settings.get();
+            this.screen = 'online';
+            this.mp.joinRoom(code, cur.playerName, cur.lastLoadout);
+          },
+          onUpdateMode: (m) => this.mp.updateLobbySettings({ gameMode: m }),
+          onUpdateArenaTheme: (t) => this.mp.updateLobbySettings({ arenaTheme: t }),
+          onUpdateTrack: (tid) => this.mp.updateLobbySettings({ trackId: tid }),
+          onUpdateCC: (cc) => this.mp.updateLobbySettings({ cc }),
+          onToggleFillAI: (fillAI) => this.mp.updateLobbySettings({ fillAI }),
+          onTogglePublic: (isPublic) => this.mp.updateLobbySettings({ isPublic }),
+          onUpdateServerInfo: (patch) => {
+            this.audio.playUI('select');
+            this.mp.updateLobbySettings(patch);
+          },
+          onStartRace: () => {
+            if (!this.mp.lobby) return;
+            const cap = Math.max(2, Math.min(8, this.mp.lobby.maxPlayers || 8));
+            let aiRacers: AIRacerSlot[] = [];
+            if (this.mp.lobby.fillAI && this.mp.lobby.players.length < cap) {
+              const count = cap - this.mp.lobby.players.length;
+              const loadouts = buildAIRivalLoadouts(this.settings.get().lastLoadout, count);
+              aiRacers = loadouts.map((ld, i) => ({
+                id: `ai_${i}`,
+                name: getCharacter(ld.characterId).name,
+                loadout: ld,
+              }));
+            }
+            this.mp.startRace(aiRacers);
+          },
+          onLeave: () => {
+            this.mp.disconnect();
+            this.menuTab = 'online';
+            this.screen = 'menu';
+            this.refreshPublicRooms();
+            this.renderScreen();
+          },
+          onBack: () => {
+            this.mp.disconnect();
+            this.audio.playUI('back');
+            this.menuTab = 'offline';
+            this.showScreen('menu');
+          },
+        });
+
       const menu = buildMainMenuEl({
+        activeTab: this.menuTab,
+        onSelectTab: (tab) => {
+          this.audio.unlock();
+          this.audio.playUI('click');
+          this.menuTab = tab;
+          if (tab === 'online') this.refreshPublicRooms();
+          this.renderScreen();
+        },
         playerName: s.playerName,
         charName: ch.name,
         skinName: ch.skins[s.lastLoadout.skinIndex].name,
         kartName: kt.name,
+        arenaThemeId: this.arenaThemeId,
+        onCycleArenaTheme: (dir) => {
+          this.audio.playUI('click');
+          const idx = ARENA_THEMES.findIndex((t) => t.id === this.arenaThemeId);
+          this.arenaThemeId = ARENA_THEMES[(idx + dir + ARENA_THEMES.length) % ARENA_THEMES.length].id;
+          this.renderScreen();
+        },
         onChangePlayerName: (name) => {
           this.settings.update({ playerName: name.trim().slice(0, 18) || 'Racer' });
         },
@@ -303,16 +473,38 @@ export class AppController {
             this.showScreen('trackSelect');
           } else if (target === 'ARENA') {
             this.showScreen('arenaSetup');
+          } else if (target === 'ARENA_QUICK') {
+            this.startArena();
           } else if (target === 'ONLINE') {
-            this.showScreen('online');
+            this.menuTab = 'online';
+            this.refreshPublicRooms();
+            this.renderScreen();
           } else if (target === 'GARAGE') {
             this.showScreen('garage');
           } else if (target === 'LEADERBOARD') {
             this.showScreen('leaderboard');
           } else if (target === 'SETTINGS') {
-            this.showScreen('settings');
+            this.menuTab = 'settings';
+            this.renderScreen();
           }
         },
+        onlineSubContent: this.menuTab === 'online' ? makeOnlineEl(true) : undefined,
+        settingsSubContent:
+          this.menuTab === 'settings'
+            ? buildSettingsEl({
+                settings: this.settings,
+                onApply: () => {
+                  this.syncAudioVolumes();
+                  this.updateMusicChip();
+                },
+                onBack: () => {
+                  this.audio.playUI('back');
+                  this.syncAudioVolumes();
+                  this.menuTab = 'offline';
+                  this.renderScreen();
+                },
+              })
+            : undefined,
       });
       this.uiLayer.appendChild(menu);
     } else if (this.screen === 'garage') {
@@ -417,6 +609,12 @@ export class AppController {
     } else if (this.screen === 'online') {
       const ob = buildOnlineLobbyEl({
         lobby: this.mp.lobby,
+        subTab: this.onlineSubTab,
+        onSelectSubTab: (t) => {
+          this.audio.playUI('click');
+          this.onlineSubTab = t;
+          this.renderScreen();
+        },
         playerName: s.playerName,
         status: this.onlineStatus,
         isError: this.onlineError,
@@ -425,6 +623,9 @@ export class AppController {
         draftRoomName: this.draftRoomName,
         draftDescription: this.draftDescription,
         draftMaxPlayers: this.draftMaxPlayers,
+        draftGameMode: this.draftGameMode,
+        draftArenaTheme: this.draftArenaTheme,
+        draftArenaDuration: this.draftArenaDuration,
         draftTrackId: this.selectedTrackId,
         draftCC: this.selectedCC,
         publicRooms: this.publicRooms,
@@ -438,12 +639,20 @@ export class AppController {
           }
         },
         onChangeDraft: (patch) => {
+          let rerender = false;
           if (patch.roomName !== undefined) this.draftRoomName = patch.roomName;
           if (patch.description !== undefined) this.draftDescription = patch.description;
           if (patch.maxPlayers !== undefined) this.draftMaxPlayers = patch.maxPlayers;
+          if (patch.gameMode !== undefined && patch.gameMode !== this.draftGameMode) {
+            this.draftGameMode = patch.gameMode;
+            rerender = true;
+          }
+          if (patch.arenaTheme !== undefined) this.draftArenaTheme = patch.arenaTheme;
+          if (patch.arenaDuration !== undefined) this.draftArenaDuration = patch.arenaDuration;
           if (patch.trackId !== undefined) this.selectedTrackId = patch.trackId;
           if (patch.cc !== undefined) this.selectedCC = patch.cc;
           if (patch.isPublic !== undefined) this.createPublicRoom = patch.isPublic;
+          if (rerender) this.renderScreen();
         },
         onRefreshRooms: () => {
           this.audio.playUI('click');
@@ -454,11 +663,17 @@ export class AppController {
           this.draftRoomName = cfg.roomName;
           this.draftDescription = cfg.description;
           this.draftMaxPlayers = cfg.maxPlayers;
+          this.draftGameMode = cfg.gameMode;
+          this.draftArenaTheme = cfg.arenaTheme;
+          this.draftArenaDuration = cfg.arenaDuration;
           this.selectedTrackId = cfg.trackId;
           this.selectedCC = cfg.cc;
           this.createPublicRoom = cfg.isPublic;
           const cur = this.settings.get();
           this.mp.hostRoom(cur.playerName, cur.lastLoadout, {
+            gameMode: cfg.gameMode,
+            arenaTheme: cfg.arenaTheme,
+            arenaDuration: cfg.arenaDuration,
             trackId: cfg.trackId,
             cc: cfg.cc,
             isPublic: cfg.isPublic,
@@ -473,6 +688,8 @@ export class AppController {
           const cur = this.settings.get();
           this.mp.joinRoom(code, cur.playerName, cur.lastLoadout);
         },
+        onUpdateMode: (m) => this.mp.updateLobbySettings({ gameMode: m }),
+        onUpdateArenaTheme: (t) => this.mp.updateLobbySettings({ arenaTheme: t }),
         onUpdateTrack: (tid) => this.mp.updateLobbySettings({ trackId: tid }),
         onUpdateCC: (cc) => this.mp.updateLobbySettings({ cc }),
         onToggleFillAI: (fillAI) => this.mp.updateLobbySettings({ fillAI }),
@@ -545,6 +762,12 @@ export class AppController {
         teamSize: this.arenaTeamSize,
         matchSeconds: this.arenaLengthSec,
         difficulty: this.arenaDifficulty,
+        themeId: this.arenaThemeId,
+        onSelectTheme: (id) => {
+          this.audio.playUI('click');
+          this.arenaThemeId = id;
+          this.renderScreen();
+        },
         onSelectSize: (sz) => {
           this.audio.playUI('click');
           this.arenaTeamSize = sz;
@@ -612,6 +835,7 @@ export class AppController {
         teamSize: this.arenaTeamSize,
         matchSeconds: this.arenaLengthSec,
         difficulty: this.arenaDifficulty,
+        themeId: this.arenaThemeId,
         localLoadout: s.lastLoadout,
         localName: s.playerName,
         botMode: opts?.botMode,
@@ -718,6 +942,78 @@ export class AppController {
       logger.error('RACE', 'Failed to start race', err);
       this.showRaceError(msg);
     }
+  }
+
+  private startOnlineArena(lobby: LobbyState): void {
+    this.destroyShowroom();
+    this.teardownRace();
+    this.screen = 'arena';
+    this.logDrawer.setContext('arena:online');
+    this.updateMusicChip();
+    this.uiLayer.innerHTML = '';
+
+    const s = this.settings.get();
+    const themeId = lobby.arenaTheme || this.arenaThemeId;
+    const humans = lobby.players.map((p, idx) => ({
+      id: p.id,
+      name: p.name,
+      team: (idx % 2 === 0 ? 'blue' : 'orange') as 'blue' | 'orange',
+      loadout: p.loadout,
+      isLocal: p.id === this.mp.localId,
+      isAI: false,
+      isRemote: p.id !== this.mp.localId,
+    }));
+    const ais = (lobby.aiRacers ?? []).map((ai, idx) => ({
+      id: ai.id,
+      name: ai.name,
+      team: ((humans.length + idx) % 2 === 0 ? 'blue' : 'orange') as 'blue' | 'orange',
+      loadout: ai.loadout,
+      isLocal: false,
+      isAI: this.mp.isHost,
+      isRemote: !this.mp.isHost,
+    }));
+    const allP = [...humans, ...ais];
+    const teamSz = Math.max(1, Math.min(3, Math.ceil(allP.length / 2))) as 1 | 2 | 3;
+
+    this.arenaHud = new ArenaHUD({
+      onResume: () => {},
+      onRestart: () => {},
+      onQuit: () => {
+        this.mp.disconnect();
+        this.showScreen('menu');
+      },
+      onToggleMute: () => {
+        const cur = this.settings.get();
+        this.settings.update({ muted: !cur.muted });
+        this.syncAudioVolumes();
+      },
+    });
+    this.uiLayer.appendChild(this.arenaHud.el);
+
+    this.arenaEngine = new ArenaEngine(this.stageLayer, this.audio, this.settings, {
+      teamSize: teamSz,
+      matchSeconds: lobby.arenaDuration || 180,
+      difficulty: 'pro',
+      themeId,
+      localLoadout: s.lastLoadout,
+      localName: s.playerName,
+      online: {
+        localId: this.mp.localId,
+        isHost: this.mp.isHost,
+        participants: allP,
+        onSendArenaState: (st) => this.mp.sendArenaState(st),
+        onSendArenaCar: (c) => this.mp.sendArenaCar(c),
+        onSendArenaFinish: (res) => this.mp.sendArenaFinish(res),
+      },
+      onHUDUpdate: (h) => this.arenaHud?.update(h),
+      onFatalError: (msg) => this.showRaceError(msg),
+      onMatchEnd: (res) => {
+        if (this.mp.isHost) this.mp.sendArenaFinish(res);
+        this.lastArenaResult = res;
+        this.showScreen('arenaResults');
+      },
+    });
+    this.arenaEngine.start();
   }
 
   private startOnlineRace(lobby: LobbyState): void {

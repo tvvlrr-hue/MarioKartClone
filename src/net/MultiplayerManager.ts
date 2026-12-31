@@ -3,6 +3,26 @@ import { Loadout } from '../data/roster';
 import { CanonicalFinishRow, NetRacerState } from '../game/RaceEngine';
 export type { CanonicalFinishRow };
 import { ItemNetworkAction } from '../game/ItemSystem';
+import type { ArenaThemeId } from '../rendering/ArenaBuilder';
+
+export type OnlineGameMode = 'RACE' | 'SOCCER';
+
+export interface NetArenaCarState {
+  id: string;
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  yaw: number; pitch: number; roll: number;
+  boost: number; boosting: boolean;
+  ballImpulse?: [number, number, number];
+}
+
+export interface NetArenaState {
+  bx: number; by: number; bz: number;
+  bvx: number; bvy: number; bvz: number;
+  blueScore: number; orangeScore: number;
+  timeRemaining: number; overtime: boolean;
+  cars: NetArenaCarState[];
+}
 
 export interface LobbyPlayer {
   id: string;
@@ -23,6 +43,8 @@ export interface PublicRoomSummary {
   hostName: string;
   roomName: string;
   description: string;
+  gameMode: OnlineGameMode;
+  arenaTheme: ArenaThemeId;
   trackId: string;
   cc: CCClass;
   playerCount: number;
@@ -35,6 +57,9 @@ export interface LobbyState {
   roomName: string;
   description: string;
   maxPlayers: number;
+  gameMode: OnlineGameMode;
+  arenaTheme: ArenaThemeId;
+  arenaDuration: number;
   trackId: string;
   cc: CCClass;
   fillAI: boolean;
@@ -50,6 +75,9 @@ type ServerPacket =
   | { type: 'start'; state: LobbyState; startedAt?: number }
   | { type: 'state'; data: NetRacerState }
   | { type: 'states'; list: NetRacerState[] }
+  | { type: 'arena_state'; data: NetArenaState }
+  | { type: 'arena_car'; data: NetArenaCarState }
+  | { type: 'arena_finish'; result: unknown }
   | { type: 'item'; data: ItemNetworkAction }
   | { type: 'finish'; id: string; timeMs: number; bestLapMs: number }
   | { type: 'finish_countdown'; endsAt: number }
@@ -64,6 +92,9 @@ export interface MultiplayerCallbacks {
   onRaceStart?: (state: LobbyState) => void;
   onRemoteState?: (data: NetRacerState) => void;
   onRemoteStates?: (list: NetRacerState[]) => void;
+  onRemoteArenaState?: (data: NetArenaState) => void;
+  onRemoteArenaCar?: (data: NetArenaCarState) => void;
+  onArenaFinish?: (result: unknown) => void;
   onRemoteItem?: (data: ItemNetworkAction) => void;
   onRemoteFinish?: (id: string, timeMs: number, bestLapMs: number) => void;
   onFinishCountdown?: (endsAtMs: number) => void;
@@ -147,6 +178,9 @@ export class MultiplayerManager {
     name: string,
     loadout: Loadout,
     opts: {
+      gameMode?: OnlineGameMode;
+      arenaTheme?: ArenaThemeId;
+      arenaDuration?: number;
       trackId?: string;
       cc?: CCClass;
       isPublic?: boolean;
@@ -161,6 +195,9 @@ export class MultiplayerManager {
       create: true,
       name,
       loadout,
+      gameMode: opts.gameMode ?? 'RACE',
+      arenaTheme: opts.arenaTheme ?? 'cyber_dome',
+      arenaDuration: opts.arenaDuration ?? 180,
       trackId: opts.trackId ?? 'sunburst',
       cc: opts.cc ?? 150,
       fillAI: opts.fillAI ?? true,
@@ -190,6 +227,9 @@ export class MultiplayerManager {
       create: boolean;
       name: string;
       loadout: Loadout;
+      gameMode?: OnlineGameMode;
+      arenaTheme?: ArenaThemeId;
+      arenaDuration?: number;
       trackId?: string;
       cc?: CCClass;
       fillAI?: boolean;
@@ -278,6 +318,12 @@ export class MultiplayerManager {
       } else if (pkt.type === 'rematch') {
         if (pkt.state) this.applyLobbyState(pkt.state);
         this.cb.onReturnToLobby?.();
+      } else if (pkt.type === 'arena_state' && pkt.data) {
+        this.cb.onRemoteArenaState?.(pkt.data);
+      } else if (pkt.type === 'arena_car' && pkt.data) {
+        this.cb.onRemoteArenaCar?.(pkt.data);
+      } else if (pkt.type === 'arena_finish') {
+        this.cb.onArenaFinish?.(pkt.result);
       } else if (pkt.type === 'error') {
         this.receivedError = true;
         this.clearConnectTimer();
@@ -358,10 +404,27 @@ export class MultiplayerManager {
   }
 
   public updateLobbySettings(
-    patch: Partial<Pick<LobbyState, 'trackId' | 'cc' | 'fillAI' | 'isPublic' | 'roomName' | 'description' | 'maxPlayers'>>
+    patch: Partial<
+      Pick<
+        LobbyState,
+        'gameMode' | 'arenaTheme' | 'arenaDuration' | 'trackId' | 'cc' | 'fillAI' | 'isPublic' | 'roomName' | 'description' | 'maxPlayers'
+      >
+    >
   ): void {
     if (!this.isHost || !this.lobby) return;
     this.sendRaw({ type: 'settings', ...patch });
+  }
+
+  public sendArenaState(data: NetArenaState): void {
+    this.sendRaw({ type: 'arena_state', data });
+  }
+
+  public sendArenaCar(data: NetArenaCarState): void {
+    this.sendRaw({ type: 'arena_car', data });
+  }
+
+  public sendArenaFinish(result: unknown): void {
+    this.sendRaw({ type: 'arena_finish', result });
   }
 
   public updateLocalPlayer(name: string, loadout: Loadout, ready = true): void {

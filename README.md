@@ -5,7 +5,7 @@
 ## Play Instantly
 
 - **Play Live Online (Cloudflare Edge):** [https://shellshock-gp.project-json.workers.dev](https://shellshock-gp.project-json.workers.dev)
-- **GitHub Release Download (`v2.3.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online multiplayer and streaming studio audio built in!
+- **GitHub Release Download (`v3.0.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online Race & Soccer multiplayer and streaming studio audio built in!
 - **Windows Quick Launch:** Double-click [`PLAY.bat`](PLAY.bat).
 
 ---

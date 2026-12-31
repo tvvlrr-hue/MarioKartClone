@@ -1121,30 +1121,37 @@ export function getRoadPBRTextures(track: TrackDef): PBRMapSet {
       ectx!.fillRect(496, dy, 32, 340);
     }
   } else {
-    // Rainbow: Luminous holographic prism tiles + subtle stardust + emissiveMap
+    // Rainbow: Rich jewel-toned crystal prism glass (zero blinding white blowout!)
     initEmissive();
-    rctx.fillStyle = '#303030';
+    rctx.fillStyle = '#181818';
     rctx.fillRect(0, 0, S, S);
 
     const grad = ctx.createLinearGradient(0, 0, S, 0);
-    grad.addColorStop(0.0, '#ff2e6e');
-    grad.addColorStop(0.16, '#ff8c00');
-    grad.addColorStop(0.32, '#ffe600');
-    grad.addColorStop(0.49, '#22ff88');
-    grad.addColorStop(0.66, '#00e5ff');
-    grad.addColorStop(0.83, '#7c3aed');
-    grad.addColorStop(1.0, '#ff4fd8');
+    grad.addColorStop(0.0, '#c026d3');
+    grad.addColorStop(0.17, '#e11d48');
+    grad.addColorStop(0.34, '#d97706');
+    grad.addColorStop(0.50, '#059669');
+    grad.addColorStop(0.66, '#0284c7');
+    grad.addColorStop(0.83, '#4f46e5');
+    grad.addColorStop(1.0, '#9333ea');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, S, S);
-    ectx!.fillStyle = grad;
+
+    const eGrad = ectx!.createLinearGradient(0, 0, S, 0);
+    eGrad.addColorStop(0.0, '#581c87');
+    eGrad.addColorStop(0.25, '#831843');
+    eGrad.addColorStop(0.50, '#065f46');
+    eGrad.addColorStop(0.75, '#0c4a6e');
+    eGrad.addColorStop(1.0, '#3b0764');
+    ectx!.fillStyle = eGrad;
     ectx!.fillRect(0, 0, S, S);
 
-    // Subtle holographic diagonal prism facets
+    // Subtle crystalline diagonal prism facets
     const tile = 128;
     for (let y = 0; y < S; y += tile) {
       for (let x = 0; x < S; x += tile) {
         const bright = ((x + y) / tile) % 2 === 0;
-        ctx.fillStyle = bright ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.03)';
+        ctx.fillStyle = bright ? 'rgba(255,255,255,0.09)' : 'rgba(10,15,35,0.16)';
         ctx.beginPath();
         ctx.moveTo(x, y);
         ctx.lineTo(x + tile, y);
@@ -1157,11 +1164,11 @@ export function getRoadPBRTextures(track: TrackDef): PBRMapSet {
       }
     }
 
-    // Crisp luminous prism grid seams
-    ctx.strokeStyle = 'rgba(255,255,255,0.72)';
-    ctx.lineWidth = 6;
-    ectx!.strokeStyle = 'rgba(255,255,255,0.85)';
-    ectx!.lineWidth = 5;
+    // Sleek dark-glass prism grid seams + fine silver edge sheen
+    ctx.strokeStyle = 'rgba(226,232,240,0.42)';
+    ctx.lineWidth = 4;
+    ectx!.strokeStyle = 'rgba(125,211,252,0.38)';
+    ectx!.lineWidth = 3;
     bctx.strokeStyle = '#303030';
     bctx.lineWidth = 7;
     for (let y = 0; y <= S; y += tile) {
@@ -1189,12 +1196,12 @@ export function getRoadPBRTextures(track: TrackDef): PBRMapSet {
       bctx.stroke();
     }
 
-    // Shimmering stardust sparkles
-    for (let i = 0; i < 420; i++) {
+    // Shimmering stardust flecks
+    for (let i = 0; i < 240; i++) {
       const sx = rng() * S;
       const sy = rng() * S;
-      const sr = 2 + rng() * 5;
-      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      const sr = 1.5 + rng() * 3.5;
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
       ctx.beginPath();
       ctx.arc(sx, sy, sr, 0, Math.PI * 2);
       ctx.fill();
@@ -1540,56 +1547,334 @@ export function getLavaTextures(): PBRMapSet {
   return set;
 }
 
+export const windUniforms = { uWindTime: { value: 0 } };
+
+export function updateWindTime(time: number): void {
+  windUniforms.uWindTime.value = time;
+}
+
+export function applyWindShader(
+  mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
+  amp = 0.28,
+  speed = 2.1,
+  heightBias = 0.14
+): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = windUniforms.uWindTime;
+    shader.vertexShader = `uniform float uWindTime;\n${shader.vertexShader}`;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      float wFactor = clamp(position.y * ${heightBias.toFixed(3)}, 0.0, 2.5);
+      float wPhase = uWindTime * ${speed.toFixed(2)} + position.x * 0.45 + position.z * 0.45;
+      #ifdef USE_INSTANCING
+        wPhase += instanceMatrix[3].x * 0.17 + instanceMatrix[3].z * 0.19;
+      #endif
+      transformed.x += sin(wPhase) * ${amp.toFixed(3)} * wFactor;
+      transformed.z += cos(wPhase * 0.83) * ${(amp * 0.72).toFixed(3)} * wFactor;`
+    );
+  };
+  mat.customProgramCacheKey = () => `wind_${amp}_${speed}_${heightBias}`;
+}
+
+export function getGoldCoinTextures(): PBRMapSet {
+  const key = 'gold_coin_pbr';
+  const existing = textureCache.get(key);
+  if (existing) return existing;
+
+  const S = 512;
+  const H = S * 0.5;
+  const [c, ctx] = makeCanvas(S, S);
+  const [bc, bctx] = makeCanvas(S, S);
+  const [rc, rctx] = makeCanvas(S, S);
+
+  const grad = ctx.createRadialGradient(H * 0.85, H * 0.82, 12, H, H, H);
+  grad.addColorStop(0.0, '#fff4b8');
+  grad.addColorStop(0.32, '#ffd54f');
+  grad.addColorStop(0.75, '#eab308');
+  grad.addColorStop(1.0, '#b45309');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, S, S);
+
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, S, S);
+  rctx.fillStyle = '#242424';
+  rctx.fillRect(0, 0, S, S);
+
+  // Subtle brushed metal radial streaks
+  for (let i = 0; i < 180; i++) {
+    const a = (i / 180) * Math.PI * 2;
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(255,255,255,0.09)' : 'rgba(120,53,15,0.08)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(H + Math.cos(a) * 58, H + Math.sin(a) * 58);
+    ctx.lineTo(H + Math.cos(a) * 238, H + Math.sin(a) * 238);
+    ctx.stroke();
+  }
+
+  // Raised milled outer rim & beaded ring
+  ctx.strokeStyle = '#fef08a';
+  ctx.lineWidth = 28;
+  ctx.beginPath();
+  ctx.arc(H, H, 224, 0, Math.PI * 2);
+  ctx.stroke();
+
+  bctx.strokeStyle = '#f2f2f2';
+  bctx.lineWidth = 30;
+  bctx.beginPath();
+  bctx.arc(H, H, 224, 0, Math.PI * 2);
+  bctx.stroke();
+
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    const bx = H + Math.cos(a) * 194;
+    const by = H + Math.sin(a) * 194;
+    bctx.fillStyle = '#e0e0e0';
+    bctx.beginPath();
+    bctx.arc(bx, by, 7, 0, Math.PI * 2);
+    bctx.fill();
+    ctx.fillStyle = 'rgba(254,240,138,0.6)';
+    ctx.beginPath();
+    ctx.arc(bx, by, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Embossed center vertical crest & recessed bevel
+  ctx.fillStyle = '#b45309';
+  ctx.fillRect(H - 28, H - 108, 56, 216);
+  ctx.fillStyle = '#fde047';
+  ctx.fillRect(H - 20, H - 100, 40, 200);
+  bctx.fillStyle = '#e8e8e8';
+  bctx.fillRect(H - 24, H - 104, 48, 208);
+  rctx.fillStyle = '#181818';
+  rctx.fillRect(H - 24, H - 104, 48, 208);
+
+  const set: PBRMapSet = {
+    map: finalizeTex(c, 1, 1, true),
+    bumpMap: finalizeTex(bc, 1, 1, false),
+    roughnessMap: finalizeTex(rc, 1, 1, false),
+  };
+  textureCache.set(key, set);
+  return set;
+}
+
+export function getCarbonWeaveTextures(): PBRMapSet {
+  const key = 'carbon_weave_pbr';
+  const existing = textureCache.get(key);
+  if (existing) return existing;
+
+  const S = 256;
+  const [c, ctx] = makeCanvas(S, S);
+  const [bc, bctx] = makeCanvas(S, S);
+  const [rc, rctx] = makeCanvas(S, S);
+
+  ctx.fillStyle = '#0d1118';
+  ctx.fillRect(0, 0, S, S);
+  bctx.fillStyle = '#606060';
+  bctx.fillRect(0, 0, S, S);
+  rctx.fillStyle = '#525252';
+  rctx.fillRect(0, 0, S, S);
+
+  const cell = 16;
+  for (let y = 0; y < S; y += cell) {
+    for (let x = 0; x < S; x += cell) {
+      const diag = ((x / cell) + (y / cell)) % 2 === 0;
+      const g = ctx.createLinearGradient(x, y, x + cell, y + cell);
+      if (diag) {
+        g.addColorStop(0, '#1e293b');
+        g.addColorStop(0.5, '#334155');
+        g.addColorStop(1, '#0f172a');
+      } else {
+        g.addColorStop(0, '#090d16');
+        g.addColorStop(0.5, '#1e293b');
+        g.addColorStop(1, '#090d16');
+      }
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, cell, cell);
+      bctx.fillStyle = diag ? '#c8c8c8' : '#4a4a4a';
+      bctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+      rctx.fillStyle = diag ? '#3a3a3a' : '#707070';
+      rctx.fillRect(x, y, cell, cell);
+    }
+  }
+
+  const set: PBRMapSet = {
+    map: finalizeTex(c, 3, 3, true),
+    bumpMap: finalizeTex(bc, 3, 3, false),
+    roughnessMap: finalizeTex(rc, 3, 3, false),
+  };
+  textureCache.set(key, set);
+  return set;
+}
+
+export function getBarkTextures(): PBRMapSet {
+  const key = 'bark_pbr';
+  const existing = textureCache.get(key);
+  if (existing) return existing;
+
+  const S = 256;
+  const rng = mulberry32(41771);
+  const [c, ctx] = makeCanvas(S, S);
+  const [bc, bctx] = makeCanvas(S, S);
+  ctx.fillStyle = '#4a3220';
+  ctx.fillRect(0, 0, S, S);
+  bctx.fillStyle = '#707070';
+  bctx.fillRect(0, 0, S, S);
+
+  for (let i = 0; i < 65; i++) {
+    const x = rng() * S;
+    const w = 4 + rng() * 11;
+    const dark = rng() > 0.45;
+    ctx.fillStyle = dark ? '#2d1c10' : '#65442b';
+    ctx.fillRect(x, 0, w, S);
+    bctx.fillStyle = dark ? '#343434' : '#c6c6c6';
+    bctx.fillRect(x, 0, w, S);
+  }
+  for (let i = 0; i < 1800; i++) {
+    const x = rng() * S;
+    const y = rng() * S;
+    ctx.fillStyle = rng() > 0.5 ? 'rgba(0,0,0,0.22)' : 'rgba(161,122,88,0.16)';
+    ctx.fillRect(x, y, 2, 10 + rng() * 14);
+  }
+
+  const set: PBRMapSet = {
+    map: finalizeTex(c, 2, 2, true),
+    bumpMap: finalizeTex(bc, 2, 2, false),
+  };
+  textureCache.set(key, set);
+  return set;
+}
+
+export function getFoliageLeafTextures(): PBRMapSet {
+  const key = 'foliage_leaf_pbr';
+  const existing = textureCache.get(key);
+  if (existing) return existing;
+
+  const S = 256;
+  const rng = mulberry32(82193);
+  const [c, ctx] = makeCanvas(S, S);
+  const [bc, bctx] = makeCanvas(S, S);
+  ctx.fillStyle = '#14532d';
+  ctx.fillRect(0, 0, S, S);
+  bctx.fillStyle = '#505050';
+  bctx.fillRect(0, 0, S, S);
+
+  const greens = ['#15803d', '#16a34a', '#22c55e', '#4ade80', '#166534', '#0f5132'];
+  for (let i = 0; i < 620; i++) {
+    const x = rng() * S;
+    const y = rng() * S;
+    const rx = 5 + rng() * 10;
+    const ry = 3 + rng() * 6;
+    const a = rng() * Math.PI * 2;
+    ctx.fillStyle = greens[Math.floor(rng() * greens.length)];
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, a, 0, Math.PI * 2);
+    ctx.fill();
+    bctx.fillStyle = i % 2 === 0 ? '#c8c8c8' : '#787878';
+    bctx.beginPath();
+    bctx.ellipse(x, y, rx, ry, a, 0, Math.PI * 2);
+    bctx.fill();
+  }
+
+  const set: PBRMapSet = {
+    map: finalizeTex(c, 2, 2, true),
+    bumpMap: finalizeTex(bc, 2, 2, false),
+  };
+  textureCache.set(key, set);
+  return set;
+}
+
 export function getStadiumTurfTextures(): PBRMapSet {
   const key = 'stadium_turf';
   const existing = textureCache.get(key);
   if (existing) return existing;
 
-  const [c, ctx] = makeCanvas(512, 768);
-  const [bc, bctx] = makeCanvas(512, 768);
+  const W = 1024;
+  const H = 1024;
+  const rng = mulberry32(55109);
+  const [c, ctx] = makeCanvas(W, H);
+  const [bc, bctx] = makeCanvas(W, H);
+  const [rc, rctx] = makeCanvas(W, H);
 
-  const stripeH = 64;
-  for (let y = 0; y < 768; y += stripeH) {
-    ctx.fillStyle = Math.floor(y / stripeH) % 2 === 0 ? '#1e8449' : '#239b56';
-    ctx.fillRect(0, y, 512, stripeH);
+  // Alternating championship mowed grass lanes
+  const stripes = 12;
+  const stripeH = H / stripes;
+  for (let i = 0; i < stripes; i++) {
+    const even = i % 2 === 0;
+    ctx.fillStyle = even ? '#1c7c41' : '#269c53';
+    ctx.fillRect(0, i * stripeH, W, stripeH);
+    rctx.fillStyle = even ? '#cfcfcf' : '#e0e0e0';
+    rctx.fillRect(0, i * stripeH, W, stripeH);
   }
 
+  // Dense directional grass blade micro-noise
   bctx.fillStyle = '#808080';
-  bctx.fillRect(0, 0, 512, 768);
-  for (let i = 0; i < 6500; i++) {
-    const x = Math.random() * 512;
-    const y = Math.random() * 768;
-    ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.07)';
-    ctx.fillRect(x, y, 2, 3);
-    bctx.fillStyle = Math.random() > 0.5 ? '#a4a4a4' : '#5e5e5e';
-    bctx.fillRect(x, y, 2, 2);
+  bctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 24000; i++) {
+    const x = rng() * W;
+    const y = rng() * H;
+    ctx.fillStyle = rng() > 0.48 ? 'rgba(187,247,208,0.06)' : 'rgba(5,46,22,0.11)';
+    ctx.fillRect(x, y, 2, 5);
+    bctx.fillStyle = rng() > 0.5 ? '#b0b0b0' : '#585858';
+    bctx.fillRect(x, y, 2, 4);
   }
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.lineWidth = 7;
-  ctx.strokeRect(18, 18, 476, 732);
+  // Realistic worn scuff patches in both goal mouths & center spot
+  for (const [wx, wy, rx, ry] of [
+    [W * 0.5, 92, 130, 56],
+    [W * 0.5, H - 92, 130, 56],
+    [W * 0.5, H * 0.5, 68, 68],
+  ]) {
+    const wg = ctx.createRadialGradient(wx, wy, 10, wx, wy, rx);
+    wg.addColorStop(0, 'rgba(120,88,48,0.28)');
+    wg.addColorStop(0.65, 'rgba(92,102,42,0.12)');
+    wg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = wg;
+    ctx.beginPath();
+    ctx.ellipse(wx, wy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Crisp chalk pitch markings
+  ctx.strokeStyle = 'rgba(248,250,252,0.9)';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(32, 32, W - 64, H - 64);
 
   ctx.beginPath();
-  ctx.moveTo(18, 384);
-  ctx.lineTo(494, 384);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(256, 384, 78, 0, Math.PI * 2);
+  ctx.moveTo(32, H * 0.5);
+  ctx.lineTo(W - 32, H * 0.5);
   ctx.stroke();
 
-  ctx.fillStyle = 'rgba(56,189,248,0.18)';
-  ctx.fillRect(140, 18, 232, 92);
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H * 0.5, 118, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(248,250,252,0.92)';
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H * 0.5, 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Team penalty boxes & arcs
+  ctx.fillStyle = 'rgba(56,189,248,0.12)';
+  ctx.fillRect(W * 0.25, 32, W * 0.5, 148);
   ctx.strokeStyle = '#38bdf8';
-  ctx.strokeRect(140, 18, 232, 92);
+  ctx.strokeRect(W * 0.25, 32, W * 0.5, 148);
+  ctx.beginPath();
+  ctx.arc(W * 0.5, 180, 62, 0, Math.PI);
+  ctx.stroke();
 
-  ctx.fillStyle = 'rgba(251,146,60,0.18)';
-  ctx.fillRect(140, 658, 232, 92);
+  ctx.fillStyle = 'rgba(251,146,60,0.12)';
+  ctx.fillRect(W * 0.25, H - 180, W * 0.5, 148);
   ctx.strokeStyle = '#fb923c';
-  ctx.strokeRect(140, 658, 232, 92);
+  ctx.strokeRect(W * 0.25, H - 180, W * 0.5, 148);
+  ctx.beginPath();
+  ctx.arc(W * 0.5, H - 180, 62, Math.PI, Math.PI * 2);
+  ctx.stroke();
 
   const set: PBRMapSet = {
     map: finalizeTex(c, 1, 1, true),
     bumpMap: finalizeTex(bc, 1, 1, false),
+    roughnessMap: finalizeTex(rc, 1, 1, false),
   };
   textureCache.set(key, set);
   return set;
@@ -1634,54 +1919,90 @@ export function getSoccarBallTextures(): PBRMapSet {
   const existing = textureCache.get(key);
   if (existing) return existing;
 
-  const [c, ctx] = makeCanvas(512, 256);
-  const [bc, bctx] = makeCanvas(512, 256);
+  const W = 1024;
+  const H = 512;
+  const rng = mulberry32(99041);
+  const [c, ctx] = makeCanvas(W, H);
+  const [bc, bctx] = makeCanvas(W, H);
+  const [rc, rctx] = makeCanvas(W, H);
 
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(0, 0, 512, 256);
-  bctx.fillStyle = '#b0b0b0';
-  bctx.fillRect(0, 0, 512, 256);
+  // Off-white thermally-bonded match leather base
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(0, 0, W, H);
+  bctx.fillStyle = '#c4c4c4';
+  bctx.fillRect(0, 0, W, H);
+  rctx.fillStyle = '#484848';
+  rctx.fillRect(0, 0, W, H);
 
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 8;
-  bctx.strokeStyle = '#202020';
-  bctx.lineWidth = 10;
+  // Fine pebble grain leather micro-bump across whole sphere
+  for (let i = 0; i < 18000; i++) {
+    const x = rng() * W;
+    const y = rng() * H;
+    bctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(60,60,60,0.22)';
+    bctx.fillRect(x, y, 2, 2);
+    ctx.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.03)';
+    ctx.fillRect(x, y, 2, 2);
+  }
 
-  for (let row = 0; row < 6; row++) {
-    for (let col = 0; col < 10; col++) {
-      const cx = col * 52 + (row % 2 === 0 ? 26 : 0);
-      const cy = row * 44 + 22;
-      ctx.beginPath();
-      bctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const ang = (i * Math.PI) / 3;
-        const px = cx + 22 * Math.cos(ang);
-        const py = cy + 22 * Math.sin(ang);
-        if (i === 0) {
-          ctx.moveTo(px, py);
-          bctx.moveTo(px, py);
-        } else {
-          ctx.lineTo(px, py);
-          bctx.lineTo(px, py);
-        }
-      }
-      ctx.closePath();
-      bctx.closePath();
-      if ((row + col) % 3 === 0) {
-        ctx.fillStyle = '#1e293b';
+  // 32-panel stitched hexagon/pentagon geometry
+  const drawPoly = (target: CanvasRenderingContext2D, cx: number, cy: number, r: number, sides = 6) => {
+    target.beginPath();
+    for (let i = 0; i < sides; i++) {
+      const ang = (i * Math.PI * 2) / sides;
+      const px = cx + r * Math.cos(ang);
+      const py = cy + r * Math.sin(ang);
+      if (i === 0) target.moveTo(px, py);
+      else target.lineTo(px, py);
+    }
+    target.closePath();
+  };
+
+  for (let row = 0; row < 7; row++) {
+    for (let col = 0; col < 12; col++) {
+      const cx = col * 92 + (row % 2 === 0 ? 46 : 0);
+      const cy = row * 80 + 32;
+      const dark = (row + col) % 3 === 0;
+      if (dark) {
+        drawPoly(ctx, cx, cy, 42, 6);
+        ctx.fillStyle = '#0f172a';
         ctx.fill();
+        drawPoly(rctx, cx, cy, 42, 6);
+        rctx.fillStyle = '#5c5c5c';
+        rctx.fill();
       }
+      // Deep stitched seam groove
+      drawPoly(ctx, cx, cy, 42, 6);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 7;
       ctx.stroke();
+      ctx.strokeStyle = 'rgba(226,232,240,0.45)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      drawPoly(bctx, cx, cy, 42, 6);
+      bctx.strokeStyle = '#181818';
+      bctx.lineWidth = 10;
       bctx.stroke();
+
+      drawPoly(rctx, cx, cy, 42, 6);
+      rctx.strokeStyle = '#e0e0e0';
+      rctx.lineWidth = 10;
+      rctx.stroke();
     }
   }
 
-  ctx.fillStyle = '#38bdf8';
-  ctx.fillRect(0, 124, 512, 8);
+  // Sleek metallic silver-cyan equator tracking band (easy high-speed spin read!)
+  ctx.fillStyle = 'rgba(56,189,248,0.88)';
+  ctx.fillRect(0, H * 0.5 - 6, W, 12);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(0, H * 0.5 - 2, W, 4);
 
   const set: PBRMapSet = {
     map: finalizeTex(c, 1, 1, true),
     bumpMap: finalizeTex(bc, 1, 1, false),
+    roughnessMap: finalizeTex(rc, 1, 1, false),
   };
   textureCache.set(key, set);
   return set;

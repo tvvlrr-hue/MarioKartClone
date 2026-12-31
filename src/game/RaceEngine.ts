@@ -287,11 +287,12 @@ export class RaceEngine {
       throw new Error(msg);
     }
     this.renderer = glRes.renderer;
+    const isUltra = s.graphicsQuality === 'ultra_fps';
     this.renderer.setPixelRatio(
-      s.graphicsQuality === 'low' ? 1 : s.graphicsQuality === 'medium' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1)
+      isUltra || s.graphicsQuality === 'low' ? 1 : s.graphicsQuality === 'medium' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1)
     );
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.shadowMap.enabled = s.shadows && s.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !isUltra && s.shadows && s.graphicsQuality !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
@@ -350,9 +351,9 @@ export class RaceEngine {
     this.scene.add(sun.target);
     this.sun = sun;
 
-    // Selective HDR Bloom PostFX (enabled on Medium/High in single-player; direct dual viewport in SPLIT!)
+    // Selective HDR Bloom PostFX (enabled on Medium/High in single-player; direct dual viewport in SPLIT/Ultra FPS!)
     this.postFx =
-      config.mode !== 'SPLIT'
+      config.mode !== 'SPLIT' && s.graphicsQuality !== 'ultra_fps'
         ? new PostFXPipeline(this.renderer, this.scene, this.camera, {
             enabled: s.graphicsQuality !== 'low',
             bloomStrength: lc.bloom,
@@ -385,7 +386,7 @@ export class RaceEngine {
       }
     });
 
-    if (s.weatherEffects && s.graphicsQuality !== 'low') {
+    if (s.weatherEffects && s.graphicsQuality !== 'low' && s.graphicsQuality !== 'ultra_fps') {
       const initialWeather: WeatherMode = config.weatherOverride ?? 'auto';
       this.weather = new WeatherSystem(trackDef.theme, s.graphicsQuality, initialWeather);
       this.scene.add(this.weather.group);
@@ -677,7 +678,7 @@ export class RaceEngine {
   public cycleWeather(): WeatherMode {
     if (!this.weather) {
       const s = this.settings.get();
-      this.weather = new WeatherSystem(this.spline.track.theme, s.graphicsQuality === 'low' ? 'medium' : s.graphicsQuality, 'clear');
+      this.weather = new WeatherSystem(this.spline.track.theme, s.graphicsQuality === 'low' || s.graphicsQuality === 'ultra_fps' ? 'medium' : s.graphicsQuality, 'clear');
       this.scene.add(this.weather.group);
     }
     this.weatherCycleIdx = (this.weatherCycleIdx + 1) % WEATHER_CYCLE_ORDER.length;
@@ -1392,6 +1393,55 @@ export class RaceEngine {
       this.prevLocalRank = local.rank;
     }
 
+    // Interactive knockable trackside physics props (cones, barrels, pumpkins, crystals!)
+    for (const pp of this.builtTrack.physicsProps) {
+      if (!pp.hit) {
+        for (const r of this.racers) {
+          if (r.bulletBillTimer > 0) continue;
+          const dx = pp.pos.x - r.pos.x;
+          const dz = pp.pos.z - r.pos.z;
+          const dy = Math.abs(pp.pos.y - r.pos.y);
+          if (dy < 3.0 && dx * dx + dz * dz < 6.4) {
+            pp.hit = true;
+            pp.resetTimer = 10.0;
+            const fwdX = Math.sin(r.yaw);
+            const fwdZ = Math.cos(r.yaw);
+            const spd = Math.max(18, Math.abs(r.speed));
+            pp.vel.set(fwdX * spd * 0.9 + dx * 4.5, 9 + spd * 0.24, fwdZ * spd * 0.9 + dz * 4.5);
+            pp.angVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 14);
+            this.particles.burst(pp.pos, 0xfde047, 5, 7, 0.55);
+            if (r.isLocal) this.audio.playBounce();
+            break;
+          }
+        }
+      } else {
+        pp.resetTimer -= dt;
+        pp.vel.y -= 28 * dt;
+        pp.pos.addScaledVector(pp.vel, dt);
+        const floorY = pp.homePos.y;
+        if (pp.pos.y < floorY) {
+          pp.pos.y = floorY;
+          if (pp.vel.y < -1.5) pp.vel.y *= -0.52;
+          else pp.vel.y = 0;
+          pp.vel.x *= 0.88;
+          pp.vel.z *= 0.88;
+          pp.angVel.multiplyScalar(0.84);
+        }
+        pp.mesh.position.copy(pp.pos);
+        pp.mesh.rotation.x += pp.angVel.x * dt;
+        pp.mesh.rotation.y += pp.angVel.y * dt;
+        pp.mesh.rotation.z += pp.angVel.z * dt;
+        if (pp.resetTimer <= 0) {
+          pp.hit = false;
+          pp.pos.copy(pp.homePos);
+          pp.vel.set(0, 0, 0);
+          pp.angVel.set(0, 0, 0);
+          pp.mesh.position.copy(pp.homePos);
+          pp.mesh.rotation.set(0, 0, 0);
+        }
+      }
+    }
+
     // Update world pickups, hazards, track animations & particles
     this.builtTrack.update(this.elapsedClock, dt);
     this.itemSystem.checkPickups(this.racers, this.builtTrack.itemBoxes, this.builtTrack.coins, dt, this.config.mode === 'TT');
@@ -1424,6 +1474,7 @@ export class RaceEngine {
       km.setBulletBillEffect(r.bulletBillTimer > 0, this.elapsedClock);
       km.setAntiGrav(r.antiGravAmt);
       km.setRescueDrone(r.respawnTimer > 0, this.elapsedClock);
+      km.setWindSpeed(Math.abs(r.speed), this.elapsedClock);
       const orbitKind =
         r.heldItem === 'triple_shells' || r.heldItem === 'triple_mines' ? r.heldItem : null;
       km.setOrbitItems(orbitKind, r.itemCharges, this.elapsedClock);

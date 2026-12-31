@@ -8,6 +8,8 @@ import {
   ARENA_HALF_L,
   ARENA_HALF_W,
   ARENA_HEIGHT,
+  ARENA_THEMES,
+  ArenaThemeId,
   BALL_RADIUS,
   BuiltArena,
   CORNER_BEVEL,
@@ -15,7 +17,9 @@ import {
   GOAL_H,
   GOAL_HALF_W,
   buildArenaScene,
+  getArenaTheme,
 } from '../rendering/ArenaBuilder';
+import type { NetArenaCarState, NetArenaState } from '../net/MultiplayerManager';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
 import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
@@ -24,12 +28,33 @@ import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
 export type ArenaDifficulty = 'rookie' | 'pro' | 'allstar';
 export type ArenaTeam = 'blue' | 'orange';
 
+export interface ArenaOnlineParticipant {
+  id: string;
+  name: string;
+  team: ArenaTeam;
+  loadout: Loadout;
+  isLocal: boolean;
+  isAI: boolean;
+  isRemote: boolean;
+}
+
+export interface ArenaOnlineConfig {
+  localId: string;
+  isHost: boolean;
+  participants: ArenaOnlineParticipant[];
+  onSendArenaState?: (s: NetArenaState) => void;
+  onSendArenaCar?: (c: NetArenaCarState) => void;
+  onSendArenaFinish?: (res: ArenaMatchResult) => void;
+}
+
 export interface ArenaConfig {
   teamSize: 0 | 1 | 2 | 3; // 0 = Free Play
   matchSeconds: number;
   difficulty: ArenaDifficulty;
   localLoadout: Loadout;
   localName: string;
+  themeId?: ArenaThemeId;
+  online?: ArenaOnlineConfig;
   botMode?: boolean;
   skipCountdown?: boolean;
   onHUDUpdate?: (hud: ArenaHUDState) => void;
@@ -61,6 +86,7 @@ export interface ArenaHUDState {
   speedKmh: number;
   paused: boolean;
   freePlay: boolean;
+  themeName?: string;
 }
 
 interface ArenaCar {
@@ -69,6 +95,8 @@ interface ArenaCar {
   team: ArenaTeam;
   isLocal: boolean;
   isAI: boolean;
+  isRemote?: boolean;
+  netTarget?: NetArenaCarState;
   loadout: Loadout;
   mesh: BuiltKart;
   pos: THREE.Vector3;
@@ -119,8 +147,15 @@ export class ArenaEngine {
   private cars: ArenaCar[] = [];
   private ballPos = new THREE.Vector3(0, BALL_RADIUS, 0);
   private ballVel = new THREE.Vector3();
+  private ballAngVel = new THREE.Vector3();
   private ballLastTeam: ArenaTeam | null = null;
   private ballLastTouchedBy = '';
+  private activeThemeId: ArenaThemeId = 'cyber_dome';
+  private hemiLight: THREE.HemisphereLight;
+  private keyLight: THREE.DirectionalLight;
+  private pendingBallImpulse: [number, number, number] | null = null;
+  private lastNetArenaMs = 0;
+  private netBallTarget: { x: number; y: number; z: number; vx: number; vy: number; vz: number } | null = null;
 
   private blueScore = 0;
   private orangeScore = 0;
@@ -178,18 +213,22 @@ export class ArenaEngine {
       throw new Error(msg);
     }
     this.renderer = glRes.renderer;
+    const isUltra = s.graphicsQuality === 'ultra_fps';
     this.renderer.setPixelRatio(
-      s.graphicsQuality === 'low' ? 1 : s.graphicsQuality === 'medium' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1)
+      isUltra || s.graphicsQuality === 'low' ? 1 : s.graphicsQuality === 'medium' ? Math.min(1.5, window.devicePixelRatio || 1) : Math.min(2, window.devicePixelRatio || 1)
     );
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
-    this.renderer.shadowMap.enabled = s.shadows && s.graphicsQuality !== 'low';
+    this.renderer.shadowMap.enabled = !isUltra && s.shadows && s.graphicsQuality !== 'low';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
     container.appendChild(this.renderer.domElement);
 
+    this.activeThemeId = config.themeId ?? 'cyber_dome';
+    const td = getArenaTheme(this.activeThemeId);
+
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.FogExp2('#0b132b', 0.0014);
+    this.scene.fog = new THREE.FogExp2(td.fogColor, 0.0014);
     applyProceduralEnvironment(this.renderer, this.scene, 'arena');
 
     this.camera = new THREE.PerspectiveCamera(
@@ -199,9 +238,10 @@ export class ArenaEngine {
       700
     );
 
-    // Bright stadium lighting
-    this.scene.add(new THREE.HemisphereLight(0xdbeafe, 0x166534, 1.3));
-    const key = new THREE.DirectionalLight(0xfffbeb, 2.0);
+    // Theme-matched stadium lighting
+    this.hemiLight = new THREE.HemisphereLight(td.hemiSky, td.hemiGround, 1.3);
+    this.scene.add(this.hemiLight);
+    const key = new THREE.DirectionalLight(td.sunColor, td.sunInt);
     key.position.set(50, 95, 40);
     if (this.renderer.shadowMap.enabled) {
       key.castShadow = true;
@@ -213,14 +253,15 @@ export class ArenaEngine {
       key.shadow.camera.bottom = -d;
     }
     this.scene.add(key);
+    this.keyLight = key;
 
-    const blueLight = new THREE.PointLight(0x38bdf8, 40, 120);
+    const blueLight = new THREE.PointLight(td.railBlue, 40, 120);
     blueLight.position.set(0, 18, -ARENA_HALF_L + 10);
-    const orangeLight = new THREE.PointLight(0xfb923c, 40, 120);
+    const orangeLight = new THREE.PointLight(td.railOrange, 40, 120);
     orangeLight.position.set(0, 18, ARENA_HALF_L - 10);
     this.scene.add(blueLight, orangeLight);
 
-    this.arena = buildArenaScene();
+    this.arena = buildArenaScene(this.activeThemeId);
     this.scene.add(this.arena.group);
 
     this.particles = new ParticleSystem(360);
@@ -294,6 +335,15 @@ export class ArenaEngine {
         saves: 0,
       });
     };
+
+    if (this.config.online && this.config.online.participants.length > 0) {
+      for (const p of this.config.online.participants) {
+        addCar(p.id, p.name, p.team, p.isLocal, p.isAI, p.loadout);
+        const added = this.cars[this.cars.length - 1];
+        added.isRemote = p.isRemote;
+      }
+      return;
+    }
 
     // Local player always on Blue team
     addCar('local', this.config.localName, 'blue', true, false, this.config.localLoadout);
@@ -370,6 +420,9 @@ export class ArenaEngine {
       this.ballCam = !this.ballCam;
       this.audio.playUI('click');
     }
+    if (e.code === 'KeyB' && !this.keys.has('KeyB')) {
+      this.cycleTheme();
+    }
     if ((e.code === 'Escape' || e.code === 'KeyP') && !this.keys.has(e.code)) {
       this.togglePause();
     }
@@ -398,8 +451,50 @@ export class ArenaEngine {
     this.renderer.setSize(w, h);
   };
 
+  public cycleTheme(): ArenaThemeId {
+    const idx = ARENA_THEMES.findIndex((t) => t.id === this.activeThemeId);
+    const next = ARENA_THEMES[(idx + 1) % ARENA_THEMES.length];
+    this.activeThemeId = next.id;
+    this.scene.remove(this.arena.group);
+    this.arena.dispose();
+    this.arena = buildArenaScene(next.id);
+    this.scene.add(this.arena.group);
+    this.scene.fog = new THREE.FogExp2(next.fogColor, 0.0014);
+    this.hemiLight.color.setHex(next.hemiSky);
+    this.hemiLight.groundColor.setHex(next.hemiGround);
+    this.keyLight.color.setHex(next.sunColor);
+    this.keyLight.intensity = next.sunInt;
+    this.audio.playUI('select');
+    return next.id;
+  }
+
+  public applyRemoteArenaState(st: NetArenaState): void {
+    if (!this.config.online || this.config.online.isHost) return;
+    this.netBallTarget = { x: st.bx, y: st.by, z: st.bz, vx: st.bvx, vy: st.bvy, vz: st.bvz };
+    this.blueScore = st.blueScore;
+    this.orangeScore = st.orangeScore;
+    this.timeRemaining = st.timeRemaining;
+    this.overtime = st.overtime;
+    for (const cs of st.cars) {
+      const car = this.cars.find((c) => c.id === cs.id);
+      if (!car || car.isLocal) continue;
+      car.netTarget = cs;
+    }
+  }
+
+  public applyRemoteArenaCar(cs: NetArenaCarState): void {
+    const car = this.cars.find((c) => c.id === cs.id);
+    if (car && !car.isLocal) car.netTarget = cs;
+    if (this.config.online?.isHost && cs.ballImpulse) {
+      this.ballVel.x += cs.ballImpulse[0];
+      this.ballVel.y += cs.ballImpulse[1];
+      this.ballVel.z += cs.ballImpulse[2];
+      this.ballVel.clampLength(0, 88);
+    }
+  }
+
   public togglePause(): void {
-    if (this.matchEnded) return;
+    if (this.matchEnded || this.config.online) return;
     this.paused = !this.paused;
   }
   public setPaused(p: boolean): void {
@@ -584,11 +679,27 @@ export class ArenaEngine {
 
     // Step Cars
     for (const car of this.cars) {
+      if (car.isRemote) {
+        if (car.netTarget) {
+          const nt = car.netTarget;
+          const k = Math.min(1, dt * 15);
+          car.pos.x += (nt.x - car.pos.x) * k;
+          car.pos.y += (nt.y - car.pos.y) * k;
+          car.pos.z += (nt.z - car.pos.z) * k;
+          car.vel.set(nt.vx, nt.vy, nt.vz);
+          car.yaw += (nt.yaw - car.yaw) * k;
+          car.pitch += (nt.pitch - car.pitch) * k;
+          car.roll += (nt.roll - car.roll) * k;
+          car.boost = nt.boost;
+          car.boosting = nt.boosting;
+        }
+        continue;
+      }
       const inp = car.isLocal && !this.botMode ? this.pollLocalInput() : this.computeAIInput(car);
       this.stepCar(car, inp, dt);
     }
 
-    // Car-to-Car bump collisions
+    // Car-to-Car bump collisions (re-clamp immediately so bumps can NEVER push a car out of corners!)
     for (let i = 0; i < this.cars.length; i++) {
       for (let j = i + 1; j < this.cars.length; j++) {
         const a = this.cars[i];
@@ -605,12 +716,59 @@ export class ArenaEngine {
             a.vel.addScaledVector(n, relV * 0.7);
             b.vel.addScaledVector(n, -relV * 0.7);
           }
+          this.clampCarInsideArena(a);
+          this.clampCarInsideArena(b);
         }
       }
     }
 
-    // Step Ball Physics
-    this.stepBall(dt);
+    // Step Ball Physics (host/offline authoritative; guests smoothly interpolate host snapshot)
+    if (this.config.online && !this.config.online.isHost && this.netBallTarget) {
+      const k = Math.min(1, dt * 16);
+      this.ballPos.x += (this.netBallTarget.x - this.ballPos.x) * k;
+      this.ballPos.y += (this.netBallTarget.y - this.ballPos.y) * k;
+      this.ballPos.z += (this.netBallTarget.z - this.ballPos.z) * k;
+      this.ballVel.set(this.netBallTarget.vx, this.netBallTarget.vy, this.netBallTarget.vz);
+      this.arena.ballMesh.position.copy(this.ballPos);
+      this.arena.ballRing.position.set(this.ballPos.x, 0.09, this.ballPos.z);
+      this.arena.ballShadow.position.set(this.ballPos.x, 0.06, this.ballPos.z);
+    } else {
+      this.stepBall(dt);
+    }
+
+    // Online 20Hz sync
+    if (this.config.online) {
+      const nowMs = performance.now();
+      if (nowMs - this.lastNetArenaMs >= 50) {
+        this.lastNetArenaMs = nowMs;
+        if (this.config.online.isHost) {
+          this.config.online.onSendArenaState?.({
+            bx: this.ballPos.x, by: this.ballPos.y, bz: this.ballPos.z,
+            bvx: this.ballVel.x, bvy: this.ballVel.y, bvz: this.ballVel.z,
+            blueScore: this.blueScore, orangeScore: this.orangeScore,
+            timeRemaining: this.timeRemaining, overtime: this.overtime,
+            cars: this.cars.map((c) => ({
+              id: c.id, x: c.pos.x, y: c.pos.y, z: c.pos.z,
+              vx: c.vel.x, vy: c.vel.y, vz: c.vel.z,
+              yaw: c.yaw, pitch: c.pitch, roll: c.roll,
+              boost: c.boost, boosting: c.boosting,
+            })),
+          });
+        } else {
+          const me = this.cars.find((c) => c.isLocal);
+          if (me) {
+            this.config.online.onSendArenaCar?.({
+              id: me.id, x: me.pos.x, y: me.pos.y, z: me.pos.z,
+              vx: me.vel.x, vy: me.vel.y, vz: me.vel.z,
+              yaw: me.yaw, pitch: me.pitch, roll: me.roll,
+              boost: me.boost, boosting: me.boosting,
+              ballImpulse: this.pendingBallImpulse ?? undefined,
+            });
+            this.pendingBallImpulse = null;
+          }
+        }
+      }
+    }
 
     // Sync world pickups & visuals
     this.arena.update(this.elapsedClock, dt);
@@ -727,29 +885,7 @@ export class ArenaEngine {
     car.pos.addScaledVector(car.vel, dt);
     if (car.isLocal) this.totalDistance += car.vel.length() * dt;
 
-    // Ground & wall bounds
-    if (car.pos.y <= 0.1) {
-      car.pos.y = 0.1;
-      if (car.vel.y < 0) car.vel.y = 0;
-      car.grounded = true;
-      car.jumpsLeft = 2;
-      car.airTime = 0;
-    } else if (car.pos.y > ARENA_HEIGHT - 2) {
-      car.pos.y = ARENA_HEIGHT - 2;
-      if (car.vel.y > 0) car.vel.y *= -0.3;
-    }
-
-    // Clamp inside walls (allow driving into goals!)
-    const inGoalX = Math.abs(car.pos.x) < GOAL_HALF_W - 1.5 && car.pos.y < GOAL_H - 1.5;
-    const maxZ = inGoalX ? ARENA_HALF_L + GOAL_DEPTH - 2.2 : ARENA_HALF_L - 2.2;
-    if (Math.abs(car.pos.x) > ARENA_HALF_W - 2.2) {
-      car.pos.x = Math.sign(car.pos.x) * (ARENA_HALF_W - 2.2);
-      car.vel.x *= -0.35;
-    }
-    if (Math.abs(car.pos.z) > maxZ) {
-      car.pos.z = Math.sign(car.pos.z) * maxZ;
-      car.vel.z *= -0.35;
-    }
+    this.clampCarInsideArena(car);
 
     // Collect boost orbs & pads
     for (const pad of this.arena.boostPads) {
@@ -769,7 +905,73 @@ export class ArenaEngine {
     car.wheelSpin = horizSpeed * dt * 2.2;
   }
 
+  private clampCarInsideArena(car: ArenaCar): void {
+    // Floor & ceiling
+    if (car.pos.y <= 0.1) {
+      car.pos.y = 0.1;
+      if (car.vel.y < 0) car.vel.y = 0;
+      car.grounded = true;
+      car.jumpsLeft = 2;
+      car.airTime = 0;
+    } else if (car.pos.y > ARENA_HEIGHT - 2.0) {
+      car.pos.y = ARENA_HEIGHT - 2.0;
+      if (car.vel.y > 0) car.vel.y *= -0.3;
+    }
+
+    // Hermetic 45° beveled corner walls (prevents corner escapes!)
+    const cornerSum = Math.abs(car.pos.x) + Math.abs(car.pos.z);
+    const maxCorner = ARENA_HALF_W + ARENA_HALF_L - CORNER_BEVEL - 2.8;
+    if (cornerSum > maxCorner) {
+      const sx = Math.sign(car.pos.x) || 1;
+      const sz = Math.sign(car.pos.z) || 1;
+      const nx = -sx * Math.SQRT1_2;
+      const nz = -sz * Math.SQRT1_2;
+      const pen = (cornerSum - maxCorner) * Math.SQRT1_2;
+      car.pos.x += nx * pen;
+      car.pos.z += nz * pen;
+      const vn = car.vel.x * nx + car.vel.z * nz;
+      if (vn < 0) {
+        car.vel.x -= 1.35 * vn * nx;
+        car.vel.z -= 1.35 * vn * nz;
+      }
+    }
+
+    // Side walls
+    if (Math.abs(car.pos.x) > ARENA_HALF_W - 2.2) {
+      car.pos.x = Math.sign(car.pos.x) * (ARENA_HALF_W - 2.2);
+      car.vel.x *= -0.35;
+    }
+
+    // End walls & hermetic goal pockets
+    if (Math.abs(car.pos.z) > ARENA_HALF_L - 2.2) {
+      const inGoal = Math.abs(car.pos.x) < GOAL_HALF_W - 1.9 && car.pos.y < GOAL_H - 1.8;
+      if (inGoal) {
+        if (Math.abs(car.pos.x) > GOAL_HALF_W - 1.9) {
+          car.pos.x = Math.sign(car.pos.x) * (GOAL_HALF_W - 1.9);
+          car.vel.x *= -0.35;
+        }
+        if (car.pos.y > GOAL_H - 1.8) {
+          car.pos.y = GOAL_H - 1.8;
+          if (car.vel.y > 0) car.vel.y *= -0.35;
+        }
+        if (Math.abs(car.pos.z) > ARENA_HALF_L + GOAL_DEPTH - 2.2) {
+          car.pos.z = Math.sign(car.pos.z) * (ARENA_HALF_L + GOAL_DEPTH - 2.2);
+          car.vel.z *= -0.35;
+        }
+      } else {
+        car.pos.z = Math.sign(car.pos.z) * (ARENA_HALF_L - 2.2);
+        car.vel.z *= -0.35;
+      }
+    }
+  }
+
   private stepBall(dt: number): void {
+    // Aerodynamic Magnus curve force from ball spin
+    if (this.ballAngVel.lengthSq() > 0.01) {
+      const magnus = new THREE.Vector3().crossVectors(this.ballAngVel, this.ballVel).multiplyScalar(0.012);
+      this.ballVel.addScaledVector(magnus, dt);
+      this.ballAngVel.multiplyScalar(Math.pow(0.84, dt));
+    }
     this.ballVel.y -= 23.5 * dt;
     this.ballVel.multiplyScalar(Math.pow(0.96, dt * 10));
     this.ballPos.addScaledVector(this.ballVel, dt);
@@ -859,9 +1061,14 @@ export class ArenaEngine {
         const flipBonus = car.flipTimer > 0 ? 22 : car.boosting ? 12 : 0;
         const shotPower = Math.max(20, car.vel.length() * 1.38 + flipBonus);
         this.ballVel.copy(n).multiplyScalar(shotPower);
-        // Add satisfying upward loft so shots clear defenders
+        // Add satisfying upward loft & realistic Magnus spin on angled strikes
         this.ballVel.y = Math.max(this.ballVel.y, 7.5 + shotPower * 0.16);
         this.ballVel.clampLength(0, 88);
+        const crossSpin = new THREE.Vector3().crossVectors(car.vel, n).multiplyScalar(0.18);
+        this.ballAngVel.add(crossSpin).clampLength(0, 12);
+        if (this.config.online && !this.config.online.isHost && car.isLocal) {
+          this.pendingBallImpulse = [n.x * shotPower * 0.45, Math.max(4, shotPower * 0.14), n.z * shotPower * 0.45];
+        }
 
         this.ballLastTeam = car.team;
         this.ballLastTouchedBy = car.name;
@@ -959,6 +1166,7 @@ export class ArenaEngine {
       );
       car.mesh.setWheelAnim(car.visualSteer, car.wheelSpin);
       car.mesh.setBoostFlame(car.boosting ? 1.1 : 0, car.team === 'blue' ? 0x38bdf8 : 0xff8800);
+      car.mesh.setWindSpeed(car.vel.length(), this.elapsedClock);
       car.mesh.shadowDisc.position.y = -car.pos.y + 0.08;
       car.mesh.shadowDisc.scale.setScalar(Math.max(0.35, 1 - car.pos.y * 0.03));
       car.mesh.teamRing.position.y = -car.pos.y + 0.1;
@@ -1031,6 +1239,7 @@ export class ArenaEngine {
       speedKmh: Math.round(local.vel.length() * 2.5),
       paused: this.paused,
       freePlay: this.config.teamSize === 0,
+      themeName: `${this.arena.theme.icon} ${this.arena.theme.name}`,
     });
   }
 

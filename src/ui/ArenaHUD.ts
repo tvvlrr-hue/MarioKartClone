@@ -39,7 +39,7 @@ export class ArenaHUD {
         <span class="arena-score arena-orange" data-ref="orange">0</span>
       </div>
       <div class="arena-cam-pill" data-ref="cam">BALL CAM (C)</div>
-      <div class="arena-controls-hint">SPACE Jump/Flip · E / RMB Boost · SHIFT Drift · C Ball Cam</div>
+      <div class="arena-controls-hint">SPACE Jump/Flip · E / RMB Boost · SHIFT Drift · C Ball Cam · B Stadium</div>
       <div class="arena-boost-gauge">
         <svg viewBox="0 0 120 120" width="122" height="122">
           <circle cx="60" cy="60" r="50" fill="rgba(7,11,26,0.82)" stroke="rgba(255,255,255,0.16)" stroke-width="10" />
@@ -95,7 +95,7 @@ export class ArenaHUD {
     const offset = circ * (1 - Math.max(0, Math.min(100, h.boost)) / 100);
     this.boostArcEl.setAttribute('stroke-dashoffset', String(offset));
 
-    this.camEl.textContent = h.ballCam ? '⚽ BALL CAM (C)' : '🚗 CAR CAM (C)';
+    this.camEl.textContent = `${h.ballCam ? '⚽ BALL CAM (C)' : '🚗 CAR CAM (C)'}${h.themeName ? ` · ${h.themeName}` : ''}`;
     this.camEl.style.borderColor = h.ballCam ? '#38bdf8' : 'rgba(255,255,255,0.28)';
 
     if (h.countdownLabel) {

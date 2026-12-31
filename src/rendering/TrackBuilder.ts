@@ -2,10 +2,15 @@ import * as THREE from 'three';
 import { TrackDef } from '../data/tracks';
 import { TrackSpline } from '../game/TrackSpline';
 import {
+  applyWindShader,
+  getBarkTextures,
+  getFoliageLeafTextures,
+  getGoldCoinTextures,
   getLavaTextures,
   getRoadPBRTextures,
   getSkyscraperFacadeTexture,
   getTerrainTexture,
+  updateWindTime,
 } from './MaterialLibrary';
 
 export interface WorldItemBox {
@@ -26,10 +31,22 @@ export interface WorldCoin {
   respawnTimer: number;
 }
 
+export interface TrackPhysicsProp {
+  mesh: THREE.Object3D;
+  homePos: THREE.Vector3;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+  radius: number;
+  hit: boolean;
+  resetTimer: number;
+}
+
 export interface BuiltTrack {
   group: THREE.Group;
   itemBoxes: WorldItemBox[];
   coins: WorldCoin[];
+  physicsProps: TrackPhysicsProp[];
   startLights: THREE.MeshBasicMaterial[];
   animatedTextures: THREE.Texture[];
   update: (time: number, dt: number) => void;
@@ -645,74 +662,74 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
     track.theme === 'neon' ||
     track.theme === 'underwater' ||
     track.theme === 'haunted';
-  const roadMat = new THREE.MeshStandardMaterial({
-    map: roadPbr.map,
-    bumpMap: roadPbr.bumpMap,
-    bumpScale:
-      track.theme === 'rainbow'
-        ? 0.03
-        : track.theme === 'haunted' || track.theme === 'magma'
-          ? 0.14
-          : 0.08,
-    roughnessMap: roadPbr.roughnessMap ?? null,
-    roughness:
-      track.theme === 'rainbow'
-        ? 0.25
-        : track.theme === 'neon' || track.theme === 'underwater'
-          ? 0.55
-          : 0.88,
-    metalness:
-      track.theme === 'rainbow'
-        ? 0.25
-        : track.theme === 'neon'
-          ? 0.22
-          : track.theme === 'underwater'
-            ? 0.12
-            : 0.06,
-    emissive: hasRoadEmissive ? new THREE.Color('#ffffff') : new THREE.Color('#000000'),
-    emissiveMap: roadPbr.emissiveMap ?? (track.theme === 'rainbow' ? roadPbr.map : null),
-    emissiveIntensity:
-      track.theme === 'rainbow'
-        ? 0.72
-        : track.theme === 'magma'
-          ? 1.15
-          : track.theme === 'neon'
-            ? 0.92
-            : track.theme === 'underwater'
-              ? 0.35
-              : track.theme === 'haunted'
-                ? 0.45
-                : 0,
-    side: THREE.DoubleSide,
-  });
+  const isRainbow = track.theme === 'rainbow';
+  const roadMat = isRainbow
+    ? new THREE.MeshPhysicalMaterial({
+        map: roadPbr.map,
+        bumpMap: roadPbr.bumpMap,
+        bumpScale: 0.04,
+        roughness: 0.10,
+        metalness: 0.16,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        transparent: true,
+        opacity: 0.54,
+        depthWrite: false,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveMap: roadPbr.emissiveMap ?? roadPbr.map,
+        emissiveIntensity: 0.18,
+        side: THREE.DoubleSide,
+      })
+    : new THREE.MeshStandardMaterial({
+        map: roadPbr.map,
+        bumpMap: roadPbr.bumpMap,
+        bumpScale: track.theme === 'haunted' || track.theme === 'magma' ? 0.14 : 0.08,
+        roughnessMap: roadPbr.roughnessMap ?? null,
+        roughness: track.theme === 'neon' || track.theme === 'underwater' ? 0.55 : 0.88,
+        metalness: track.theme === 'neon' ? 0.22 : track.theme === 'underwater' ? 0.12 : 0.06,
+        emissive: hasRoadEmissive ? new THREE.Color('#ffffff') : new THREE.Color('#000000'),
+        emissiveMap: roadPbr.emissiveMap ?? null,
+        emissiveIntensity:
+          track.theme === 'magma'
+            ? 1.15
+            : track.theme === 'neon'
+              ? 0.92
+              : track.theme === 'underwater'
+                ? 0.35
+                : track.theme === 'haunted'
+                  ? 0.45
+                  : 0,
+        side: THREE.DoubleSide,
+      });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
-  roadMesh.receiveShadow = true;
+  roadMesh.receiveShadow = !isRainbow;
+  if (isRainbow) roadMesh.renderOrder = 2;
   group.add(roadMesh);
   disposables.push(roadGeo, roadMat);
 
-  // Road underside slab for solid structural depth
-  const underGeo = buildRibbon(
-    spline,
-    (i) => spline.samples[i].halfWidth + 0.95,
-    (i) => -(spline.samples[i].halfWidth + 0.95),
-    -1.05,
-    uvRepeatV
-  );
-  const underMat = new THREE.MeshStandardMaterial({
-    color:
-      track.theme === 'neon'
-        ? '#1e1b4b'
-        : track.theme === 'rainbow'
-          ? '#3b0764'
+  // Skip solid underside slab on Rainbow Road so stars & ringed planets shine straight through!
+  if (!isRainbow) {
+    const underGeo = buildRibbon(
+      spline,
+      (i) => spline.samples[i].halfWidth + 0.95,
+      (i) => -(spline.samples[i].halfWidth + 0.95),
+      -1.05,
+      uvRepeatV
+    );
+    const underMat = new THREE.MeshStandardMaterial({
+      color:
+        track.theme === 'neon'
+          ? '#1e1b4b'
           : track.theme === 'magma'
             ? '#1c1917'
             : '#334155',
-    roughness: 0.82,
-    metalness: 0.18,
-    side: THREE.DoubleSide,
-  });
-  group.add(new THREE.Mesh(underGeo, underMat));
-  disposables.push(underGeo, underMat);
+      roughness: 0.82,
+      metalness: 0.18,
+      side: THREE.DoubleSide,
+    });
+    group.add(new THREE.Mesh(underGeo, underMat));
+    disposables.push(underGeo, underMat);
+  }
 
   // 3. Curbs (Left and Right)
   const curbTex = makeCurbTexture(track.curbColorA, track.curbColorB);
@@ -755,7 +772,7 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
     roughness: 0.28,
     metalness: 0.68,
     emissive: track.theme === 'neon' || track.theme === 'rainbow' ? railColor : '#000000',
-    emissiveIntensity: track.theme === 'neon' ? 0.72 : track.theme === 'rainbow' ? 0.85 : 0,
+    emissiveIntensity: track.theme === 'neon' ? 0.72 : track.theme === 'rainbow' ? 0.45 : 0,
     side: THREE.DoubleSide,
   });
   if (track.theme === 'rainbow') rainbowRails.push(railMat);
@@ -1081,14 +1098,21 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   }
   disposables.push(boxTex, boxGeo, boxMat);
 
-  // 8. Gold Coins
-  const coinGeo = new THREE.CylinderGeometry(0.95, 0.95, 0.25, 14);
-  const coinMat = new THREE.MeshStandardMaterial({
-    color: '#fbbf24',
-    emissive: '#f59e0b',
-    emissiveIntensity: 0.52,
-    roughness: 0.2,
-    metalness: 0.85,
+  // 8. Embossed 24k Gold Medallion Coins
+  const coinPbr = getGoldCoinTextures();
+  const coinGeo = new THREE.CylinderGeometry(0.96, 0.96, 0.22, 24);
+  const coinMat = new THREE.MeshPhysicalMaterial({
+    color: '#ffd54f',
+    map: coinPbr.map,
+    bumpMap: coinPbr.bumpMap,
+    bumpScale: 0.09,
+    roughnessMap: coinPbr.roughnessMap ?? null,
+    roughness: 0.14,
+    metalness: 0.96,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.08,
+    emissive: '#b45309',
+    emissiveIntensity: 0.18,
   });
   const coins: WorldCoin[] = [];
   for (const line of track.coinLines) {
@@ -1136,7 +1160,7 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
     disposables.push(pillarMat, capGeo);
   }
 
-  // 10. Rich Biome Scenery + Sightlines + Grandstands + Waving Flags
+  // 10. Rich Biome Scenery + Sightlines + Grandstands + Waving Flags + Knockable Physics Props
   const ctx: SceneryContext = {
     group,
     spline,
@@ -1149,10 +1173,12 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   };
   addScenery(ctx);
   addRacingSightlines(ctx);
+  const physicsProps = addPhysicsProps(ctx);
 
   const tmpColor = new THREE.Color();
 
   const update = (time: number, dt: number) => {
+    updateWindTime(time);
     // Scroll boost/glider chevron textures FORWARD along +Z!
     boostTex.offset.y = (time * 2.1) % 1;
     gliderTex.offset.y = (time * 1.8) % 1;
@@ -1208,14 +1234,14 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
       }
     }
 
-    // Pulsing rainbow guardrails
+    // Pulsing rainbow guardrails (soft crystal glow — zero eye blowout!)
     if (rainbowRails.length > 0) {
       for (let i = 0; i < rainbowRails.length; i++) {
-        const hue = (time * 0.14 + i * 0.5) % 1;
-        tmpColor.setHSL(hue, 0.95, 0.62);
+        const hue = (time * 0.12 + i * 0.5) % 1;
+        tmpColor.setHSL(hue, 0.88, 0.54);
         rainbowRails[i].color.copy(tmpColor);
         rainbowRails[i].emissive.copy(tmpColor);
-        rainbowRails[i].emissiveIntensity = 0.72 + Math.sin(time * 3.2 + i) * 0.18;
+        rainbowRails[i].emissiveIntensity = 0.44 + Math.sin(time * 2.8 + i) * 0.07;
       }
     }
 
@@ -1274,12 +1300,243 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
     group,
     itemBoxes,
     coins,
+    physicsProps,
     startLights,
     animatedTextures,
     update,
     setStartLightState,
     dispose,
   };
+}
+
+/**
+ * GPU-Instanced organic trees with furrowed bark + leaf-textured foliage swaying in global wind!
+ */
+function addInstancedTrees(
+  ctx: SceneryContext,
+  positions: Array<{ x: number; y: number; z: number; scale: number; rot: number }>,
+  style: 'oak' | 'pine' | 'snow_pine' | 'dead'
+): void {
+  const count = positions.length;
+  if (count === 0) return;
+
+  const barkPbr = getBarkTextures();
+  const leafPbr = getFoliageLeafTextures();
+  const trunkMat = new THREE.MeshStandardMaterial({
+    color: style === 'dead' ? '#3f3834' : '#ffffff',
+    map: barkPbr.map,
+    bumpMap: barkPbr.bumpMap,
+    bumpScale: 0.12,
+    roughness: 0.94,
+  });
+  if (style === 'dead') applyWindShader(trunkMat, 0.16, 1.9, 0.06);
+
+  const trunkGeo =
+    style === 'dead'
+      ? new THREE.CylinderGeometry(0.35, 1.4, 18, 7)
+      : new THREE.CylinderGeometry(0.55, 1.15, 7.6, 8);
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, count);
+  trunks.castShadow = true;
+
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < count; i++) {
+    const p = positions[i];
+    dummy.position.set(p.x, p.y + (style === 'dead' ? 9.0 : 3.8) * p.scale, p.z);
+    dummy.rotation.set(0, p.rot, style === 'dead' ? (i % 2 === 0 ? 0.14 : -0.14) : 0);
+    dummy.scale.setScalar(p.scale);
+    dummy.updateMatrix();
+    trunks.setMatrixAt(i, dummy.matrix);
+  }
+  trunks.instanceMatrix.needsUpdate = true;
+  ctx.group.add(trunks);
+  ctx.disposables.push(trunkGeo, trunkMat);
+
+  if (style === 'oak') {
+    const cMatA = new THREE.MeshStandardMaterial({
+      color: '#4ade80',
+      map: leafPbr.map,
+      bumpMap: leafPbr.bumpMap,
+      bumpScale: 0.14,
+      roughness: 0.82,
+    });
+    const cMatB = new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      map: leafPbr.map,
+      bumpMap: leafPbr.bumpMap,
+      bumpScale: 0.14,
+      roughness: 0.84,
+    });
+    applyWindShader(cMatA, 0.42, 2.2, 0.16);
+    applyWindShader(cMatB, 0.48, 2.4, 0.18);
+    const geoA = new THREE.IcosahedronGeometry(4.6, 1);
+    const geoB = new THREE.IcosahedronGeometry(3.4, 1);
+    const meshA = new THREE.InstancedMesh(geoA, cMatA, count);
+    const meshB = new THREE.InstancedMesh(geoB, cMatB, count);
+    meshA.castShadow = true;
+    for (let i = 0; i < count; i++) {
+      const p = positions[i];
+      dummy.position.set(p.x, p.y + 8.4 * p.scale, p.z);
+      dummy.rotation.set(i * 0.4, p.rot, 0);
+      dummy.scale.set(p.scale * 1.15, p.scale * 0.92, p.scale * 1.1);
+      dummy.updateMatrix();
+      meshA.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x + Math.cos(p.rot) * 2.1 * p.scale, p.y + 10.6 * p.scale, p.z + Math.sin(p.rot) * 2.1 * p.scale);
+      dummy.scale.setScalar(p.scale * 0.92);
+      dummy.updateMatrix();
+      meshB.setMatrixAt(i, dummy.matrix);
+    }
+    meshA.instanceMatrix.needsUpdate = true;
+    meshB.instanceMatrix.needsUpdate = true;
+    ctx.group.add(meshA, meshB);
+    ctx.disposables.push(geoA, geoB, cMatA, cMatB);
+  } else if (style === 'pine' || style === 'snow_pine') {
+    const pMatA = new THREE.MeshStandardMaterial({
+      color: style === 'snow_pine' ? '#1e463a' : '#166534',
+      map: leafPbr.map,
+      bumpMap: leafPbr.bumpMap,
+      bumpScale: 0.12,
+      roughness: 0.85,
+    });
+    const pMatB = new THREE.MeshStandardMaterial({
+      color: style === 'snow_pine' ? '#e2e8f0' : '#22c55e',
+      map: style === 'snow_pine' ? null : leafPbr.map,
+      roughness: style === 'snow_pine' ? 0.72 : 0.82,
+    });
+    applyWindShader(pMatA, 0.36, 2.0, 0.15);
+    applyWindShader(pMatB, 0.44, 2.3, 0.18);
+    const g1 = new THREE.ConeGeometry(4.8, 8.2, 9);
+    const g2 = new THREE.ConeGeometry(3.3, 6.8, 9);
+    const m1 = new THREE.InstancedMesh(g1, pMatA, count);
+    const m2 = new THREE.InstancedMesh(g2, pMatB, count);
+    for (let i = 0; i < count; i++) {
+      const p = positions[i];
+      dummy.position.set(p.x, p.y + 8.6 * p.scale, p.z);
+      dummy.rotation.set(0, p.rot, 0);
+      dummy.scale.setScalar(p.scale);
+      dummy.updateMatrix();
+      m1.setMatrixAt(i, dummy.matrix);
+
+      dummy.position.set(p.x, p.y + 13.4 * p.scale, p.z);
+      dummy.scale.setScalar(p.scale);
+      dummy.updateMatrix();
+      m2.setMatrixAt(i, dummy.matrix);
+    }
+    m1.instanceMatrix.needsUpdate = true;
+    m2.instanceMatrix.needsUpdate = true;
+    ctx.group.add(m1, m2);
+    ctx.disposables.push(g1, g2, pMatA, pMatB);
+  }
+}
+
+/**
+ * GPU-Instanced wind-blown grass / wheat / kelp blades (1 draw call per biome!).
+ */
+function addInstancedGrass(
+  ctx: SceneryContext,
+  positions: Array<{ x: number; y: number; z: number; scale: number; rot: number }>,
+  colorHex: number,
+  height = 1.9
+): void {
+  const count = positions.length;
+  if (count === 0) return;
+
+  const bladeGeo = new THREE.PlaneGeometry(0.95, height, 1, 2);
+  bladeGeo.translate(0, height * 0.5, 0);
+  const mat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    roughness: 0.78,
+    side: THREE.DoubleSide,
+  });
+  applyWindShader(mat, 0.55, 3.0, 0.42);
+  const mesh = new THREE.InstancedMesh(bladeGeo, mat, count * 2);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < count; i++) {
+    const p = positions[i];
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.rot, 0);
+    dummy.scale.setScalar(p.scale);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i * 2, dummy.matrix);
+
+    dummy.rotation.set(0, p.rot + Math.PI * 0.5, 0);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(i * 2 + 1, dummy.matrix);
+  }
+  mesh.instanceMatrix.needsUpdate = true;
+  ctx.group.add(mesh);
+  ctx.disposables.push(bladeGeo, mat);
+}
+
+/**
+ * 24 biome-themed knockable trackside physics props (cones, barrels, buoys, pumpkins, prism crystals!).
+ */
+function addPhysicsProps(ctx: SceneryContext): TrackPhysicsProp[] {
+  const props: TrackPhysicsProp[] = [];
+  const theme = ctx.spline.track.theme;
+  const count = 24;
+
+  const propColor =
+    theme === 'sunburst' ? 0xf97316 :
+    theme === 'farm' ? 0xd97706 :
+    theme === 'underwater' ? 0x22d3ee :
+    theme === 'snow' ? 0x38bdf8 :
+    theme === 'haunted' ? 0xff6b00 :
+    theme === 'neon' ? 0xec4899 :
+    theme === 'magma' ? 0xf59e0b : 0xa855f7;
+
+  const mat = new THREE.MeshPhysicalMaterial({
+    color: propColor,
+    emissive: theme === 'neon' || theme === 'rainbow' || theme === 'underwater' || theme === 'haunted' ? propColor : 0x000000,
+    emissiveIntensity: theme === 'neon' || theme === 'rainbow' ? 0.65 : theme === 'haunted' ? 0.45 : 0.12,
+    roughness: 0.25,
+    metalness: theme === 'neon' || theme === 'rainbow' ? 0.55 : 0.18,
+    clearcoat: 0.9,
+  });
+  const baseMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.7 });
+  ctx.disposables.push(mat, baseMat);
+
+  for (let i = 0; i < count; i++) {
+    const s = ((i + 0.35) / count) * 0.94 + 0.03;
+    const sm = ctx.spline.sampleAtS(s);
+    const side = i % 2 === 0 ? 1 : -1;
+    const lat = side * Math.max(4, sm.halfWidth - 1.35);
+    const home = sm.pos.clone().addScaledVector(sm.left, lat).addScaledVector(sm.up, 0.75);
+
+    const g = new THREE.Group();
+    if (theme === 'sunburst' || theme === 'snow') {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.5, 10), mat);
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.16, 1.1), baseMat);
+      plate.position.y = -0.68;
+      g.add(cone, plate);
+    } else if (theme === 'haunted') {
+      const pump = new THREE.Mesh(new THREE.SphereGeometry(0.75, 12, 10), mat);
+      pump.scale.set(1.15, 0.85, 1.15);
+      g.add(pump);
+    } else if (theme === 'rainbow') {
+      const crys = new THREE.Mesh(new THREE.OctahedronGeometry(0.82, 0), mat);
+      crys.scale.set(0.75, 1.35, 0.75);
+      g.add(crys);
+    } else {
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 1.45, 12), mat);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.61, 0.06, 6, 14), baseMat);
+      ring.rotation.x = Math.PI / 2;
+      g.add(barrel, ring);
+    }
+    g.position.copy(home);
+    ctx.group.add(g);
+    props.push({
+      mesh: g,
+      homePos: home.clone(),
+      pos: home.clone(),
+      vel: new THREE.Vector3(),
+      angVel: new THREE.Vector3(),
+      radius: 1.4,
+      hit: false,
+      resetTimer: 0,
+    });
+  }
+  return props;
 }
 
 function addDriftingClouds(
@@ -1503,6 +1760,23 @@ function addScenery(ctx: SceneryContext): void {
       }
     }
 
+    // Lush swaying golden wheat fields + wind-blown oak trees around Moo Meadow
+    const farmTrees: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
+    const wheatPos: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
+    for (let i = 0; i < spline.sampleCount; i += 10) {
+      const sm = spline.samples[i];
+      for (const side of [-1, 1]) {
+        const gPos = sm.pos.clone().addScaledVector(sm.left, side * (sm.halfWidth + 14 + (i % 5) * 3));
+        wheatPos.push({ x: gPos.x, y: -4.4, z: gPos.z, scale: 0.9 + (i % 4) * 0.25, rot: i * 0.9 + side });
+        if (i % 20 === 0) {
+          const tPos = sm.pos.clone().addScaledVector(sm.left, side * (sm.halfWidth + 32 + (i % 7) * 4));
+          farmTrees.push({ x: tPos.x, y: -4.5, z: tPos.z, scale: 0.92 + (i % 5) * 0.14, rot: i * 1.1 });
+        }
+      }
+    }
+    addInstancedGrass(ctx, wheatPos, 0xeab308, 2.5);
+    addInstancedTrees(ctx, farmTrees, 'oak');
+
     addDriftingClouds(ctx, 14, 96, 0xfffbeb);
   } else if (theme === 'underwater') {
     const ter = getTerrainTexture('underwater');
@@ -1550,6 +1824,7 @@ function addScenery(ctx: SceneryContext): void {
         })
     );
     const kelpMat = new THREE.MeshStandardMaterial({ color: '#10b981', roughness: 0.72 });
+    applyWindShader(kelpMat, 1.35, 1.7, 0.09);
     const bubbleMat = new THREE.MeshBasicMaterial({
       color: 0xe0f2fe,
       transparent: true,
@@ -1667,7 +1942,8 @@ function addScenery(ctx: SceneryContext): void {
       group.add(mt, cap);
     }
 
-    // Frosted multi-tier pines & cozy timber ski chalets with warm glowing amber windows
+    // GPU-Instanced wind-blown snow pines around Alpine Frost Peak
+    const snowTrees: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
     for (let i = 0; i < spline.sampleCount; i += 14) {
       const sm = spline.samples[i];
       for (const side of [-1, 1]) {
@@ -1693,20 +1969,17 @@ function addScenery(ctx: SceneryContext): void {
           chalet.add(body, roof, chimney, door);
           group.add(chalet);
         } else {
-          const pine = new THREE.Group();
-          pine.position.set(pos.x, -4, pos.z);
-          pine.scale.setScalar(0.85 + (i % 4) * 0.16);
-          const trunk = new THREE.Mesh(trunkGeo, woodMat);
-          trunk.position.y = 3;
-          const b1 = new THREE.Mesh(pineGeo1, pineMat);
-          b1.position.y = 9;
-          const b2 = new THREE.Mesh(pineGeo2, snowMat);
-          b2.position.y = 14.2;
-          pine.add(trunk, b1, b2);
-          group.add(pine);
+          snowTrees.push({
+            x: pos.x,
+            y: -4,
+            z: pos.z,
+            scale: 0.85 + (i % 4) * 0.16,
+            rot: i * 1.3 + side,
+          });
         }
       }
     }
+    addInstancedTrees(ctx, snowTrees, 'snow_pine');
 
     addDriftingClouds(ctx, 12, 106, 0xf1f5f9);
   } else if (theme === 'haunted') {
@@ -1777,6 +2050,7 @@ function addScenery(ctx: SceneryContext): void {
       opacity: 0.72,
     });
     const deadMat = new THREE.MeshStandardMaterial({ color: '#292524', roughness: 0.95 });
+    applyWindShader(deadMat, 0.24, 2.2, 0.08);
     const tombMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.9 });
     const pumGeo = new THREE.SphereGeometry(2.3, 12, 10);
     const branchGeo = new THREE.CylinderGeometry(0.28, 0.75, 11, 6);
@@ -1884,37 +2158,34 @@ function addScenery(ctx: SceneryContext): void {
       pineGeo3
     );
 
-    for (let i = 0; i < spline.sampleCount; i += 14) {
+    // GPU-Instanced lush wind-blown oak & pine forest + swaying trackside grass!
+    const oakTrees: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
+    const pineTrees: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
+    const grassPos: Array<{ x: number; y: number; z: number; scale: number; rot: number }> = [];
+    for (let i = 0; i < spline.sampleCount; i += 10) {
       const sm = spline.samples[i];
       for (const side of [-1, 1]) {
-        const dist = sm.halfWidth + 22 + (i % 7) * 5;
-        const pos = sm.pos.clone().addScaledVector(sm.left, side * dist);
-        const tree = new THREE.Group();
-        tree.position.set(pos.x, -4.5, pos.z);
-        const scale = 0.88 + ((i * 37) % 10) * 0.06;
-        tree.scale.setScalar(scale);
-        tree.rotation.y = (i * 1.7 + side) % (Math.PI * 2);
-        const trunk = new THREE.Mesh(trunkGeo, trunkMat);
-        trunk.position.y = 3.1;
-        if (i % 3 === 0) {
-          const puff1 = new THREE.Mesh(oakGeo, leafMatB);
-          puff1.position.y = 7.4;
-          const puff2 = new THREE.Mesh(oakGeo, leafMatA);
-          puff2.position.set(1.8, 9.2, 1.2);
-          puff2.scale.setScalar(0.68);
-          tree.add(trunk, puff1, puff2);
-        } else {
-          const c1 = new THREE.Mesh(pineGeo1, i % 2 === 0 ? leafMatA : leafMatC);
-          c1.position.y = 6.8;
-          const c2 = new THREE.Mesh(pineGeo2, leafMatB);
-          c2.position.y = 10.6;
-          const c3 = new THREE.Mesh(pineGeo3, leafMatA);
-          c3.position.y = 13.8;
-          tree.add(trunk, c1, c2, c3);
+        const gDist = sm.halfWidth + 8 + (i % 6) * 2.2;
+        const gPos = sm.pos.clone().addScaledVector(sm.left, side * gDist);
+        grassPos.push({ x: gPos.x, y: -4.4, z: gPos.z, scale: 0.9 + (i % 4) * 0.2, rot: i * 1.1 + side });
+        if (i % 14 === 0) {
+          const dist = sm.halfWidth + 22 + (i % 7) * 5;
+          const pos = sm.pos.clone().addScaledVector(sm.left, side * dist);
+          const entry = {
+            x: pos.x,
+            y: -4.5,
+            z: pos.z,
+            scale: 0.9 + ((i * 37) % 10) * 0.06,
+            rot: (i * 1.7 + side) % (Math.PI * 2),
+          };
+          if (i % 3 === 0) oakTrees.push(entry);
+          else pineTrees.push(entry);
         }
-        group.add(tree);
       }
     }
+    addInstancedTrees(ctx, oakTrees, 'oak');
+    addInstancedTrees(ctx, pineTrees, 'pine');
+    addInstancedGrass(ctx, grassPos, 0x4ade80, 1.9);
 
     // Floating colorful Hot-Air Balloons!
     const balloonColors = [0xef4444, 0xfacc15, 0x0ea5e9, 0xec4899, 0x22c55e, 0xf97316];
@@ -2001,7 +2272,11 @@ function addScenery(ctx: SceneryContext): void {
       makeBillboardTexture('SKYLINE', '#fde047', '#0f172a'),
       makeBillboardTexture('HYPER', '#a855f7', '#09021f'),
     ];
-    const signMats = signTextures.map((t) => new THREE.MeshBasicMaterial({ map: t, side: THREE.DoubleSide }));
+    const signMats = signTextures.map((t) => {
+      const m = new THREE.MeshStandardMaterial({ map: t, emissive: '#ffffff', emissiveMap: t, emissiveIntensity: 0.65, side: THREE.DoubleSide });
+      applyWindShader(m, 0.25, 2.6, 0.06);
+      return m;
+    });
     disposables.push(bMatCyan, bMatMag, winCyan, winMag, ...signTextures, ...signMats);
 
     // Dense cyberpunk skyline towers + glowing rooftop neon signs
@@ -2350,15 +2625,16 @@ function addRacingSightlines(ctx: SceneryContext): void {
       metalness: 0.72,
     });
     const flagColors = [0xef4444, 0xfacc15, 0x0ea5e9, 0x22c55e, 0xec4899, 0xa855f7];
-    const flagMats = flagColors.map(
-      (col) =>
-        new THREE.MeshStandardMaterial({
-          color: col,
-          emissive: theme === 'neon' ? col : 0x000000,
-          emissiveIntensity: theme === 'neon' ? 0.35 : 0,
-          side: THREE.DoubleSide,
-        })
-    );
+    const flagMats = flagColors.map((col) => {
+      const m = new THREE.MeshStandardMaterial({
+        color: col,
+        emissive: theme === 'neon' ? col : 0x000000,
+        emissiveIntensity: theme === 'neon' ? 0.35 : 0,
+        side: THREE.DoubleSide,
+      });
+      applyWindShader(m, 0.34, 4.2, 0.55);
+      return m;
+    });
     const poleGeo = new THREE.CylinderGeometry(0.14, 0.16, 4.8, 6);
     const flagGeo = new THREE.PlaneGeometry(3.2, 1.8);
     disposables.push(standMat, roofMat, crowdTex, crowdMat, postMat, ...flagMats, poleGeo, flagGeo);

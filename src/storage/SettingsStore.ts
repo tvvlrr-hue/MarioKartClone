@@ -1,7 +1,7 @@
 import { DEFAULT_LOADOUT, Loadout } from '../data/roster';
 import { logger } from '../debug/Logger';
 
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'ultra_fps' | 'low' | 'medium' | 'high';
 export type MultiplayerMode = 'p2p' | 'ws';
 
 export interface ControlBindings {

@@ -1,5 +1,19 @@
 # Changelog — SHELLSHOCK GP
 
+## v3.0.0 — Photoreal Overhaul, Translucent Rainbow Road, Online Soccer & Tabbed Menu (2026-12-30)
+- **Translucent Crystal Rainbow Road:** Replaced opaque neon blowout with jewel-toned translucent crystal glass (`MeshPhysicalMaterial`, `opacity: 0.54`, `depthWrite: false`, no opaque underside slab) so stars, nebula, and ringed planets shine straight through the track.
+- **100% Map-Wide Wind & Physics Asset Overhaul:**
+  - Global GPU wind vertex shader (`applyWindShader()` in `MaterialLibrary.ts`) animating GPU-instanced oak/pine/snow-pine/dead trees, swaying golden wheat & trackside grass, waving kelp, cyber neon banners, and stadium flags.
+  - High-res PBR textures: **embossed 24k gold medallion coins** (`getGoldCoinTextures()`), **2×2 twill carbon fiber** (`getCarbonWeaveTextures()`), **furrowed bark** (`getBarkTextures()`), **organic leaf clusters** (`getFoliageLeafTextures()`), **`1024×1024` mowed championship turf**, and **`1024×512` 32-panel stitched leather soccer ball**.
+  - **24 biome-themed knockable trackside physics props** per map (cones, barrels, buoys, pumpkins, prism crystals) that launch, bounce, and tumble on kart collision.
+  - Refined automotive clearcoat paint, **wind-reactive driver scarf/cape ribbons** (`setWindSpeed()`), and **dynamic longitudinal weight transfer** (`KartPhysics.ts`).
+- **Soccer Mode (`TURBO STRIKE`) Fixes & Online Multiplayer:**
+  - **Hermetic 45° beveled corner & goal-pocket containment** (`clampCarInsideArena()`) — impossible to clip out of arena corners or goal frames.
+  - **6 swappable stadium themes** (`Cyber Neon Dome`, `Golden Sunset Bowl`, `Alpine Frost Peak`, `Volcano Colosseum`, `Orbital Star Arena`, `Abyssal Reef Dome`) with `B` live cycling, GPU-instanced cheering spectators, wind pennant flags, and **Magnus aerodynamic ball curve**.
+  - **Online Soccer** in Cloudflare Workers + Durable Objects (`game_mode` & `arena_theme` idempotent SQLite migrations, `arena_state` / `arena_car` / `arena_finish` relays, 20Hz host sync + guest shot impulses).
+- **Redesigned 3-Tab Command Menu & `⚡ Ultra FPS` Mode:**
+  - Top tabs: **`🤖 Offline (Bots)`** (with inline Soccer Stadium cycler) · **`🌐 Online`** (top Username bar + **`Join Lobby`** / **`Host Lobby`** sub-tabs showing all live Race & Soccer lobbies) · **`⚙ Settings`** (including new **`⚡ Ultra FPS`** single-pass mode).
+
 ## v2.3.0 — GameStarterPack v2.0 AAA Upgrade (2026-12-30)
 - **Persistent Tire Skid-Marks (`src/rendering/SkidMarkSystem.ts`):** Zero-allocation pooled ring-buffer ribbon renderer (`700` quads) stamping color-coded marks for road drifts, off-road dirt/snow, boosts, and cyan anti-gravity trails (works across both `PostFXPipeline` and `SPLIT` mode).
 - **Dynamic Biome Weather & Wetness (`src/rendering/WeatherSystem.ts`):** Camera-wrapped 3D weather volumes (`petals`, `underwater`, `snow`, `storm` with seeded lightning pulses, `rain`, `embers`, `stardust`, `clear`) with dynamic wet-road roughness sheen, `?weather=` URL flag, and live `🌦 Weather` toggle in `F1` Sandbox.

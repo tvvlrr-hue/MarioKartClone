@@ -616,10 +616,13 @@ export function stepRacerPhysics(
   const gliderPitch = r.gliding ? (input.brake > 0.1 ? -0.26 : input.throttle > 0.1 ? 0.16 : -0.14) : 0;
   const targetPitch = r.gliding ? gliderPitch : -Math.asin(Math.max(-0.5, Math.min(0.5, proj.forward.y))) + accelPitch;
   const bankTilt = proj.bankRad * (r.antiGrav ? 0.9 : 0.45);
+  // Dynamic longitudinal weight transfer (squat on accel/boost, dive on braking)
+  const longAccel = (r.speed - r.prevSpeed) / Math.max(0.004, dt);
+  const weightPitch = r.grounded ? Math.max(-0.075, Math.min(0.085, -longAccel * 0.0022)) : 0;
   const targetRoll = r.gliding
     ? -input.steer * 0.34
-    : bankTilt + (r.drifting ? r.driftDir * 0.16 : 0) + input.steer * 0.08 * speedRatio;
-  r.pitch += (targetPitch - r.pitch) * Math.min(1, dt * 10);
+    : bankTilt + (r.drifting ? r.driftDir * 0.17 : 0) + input.steer * 0.10 * speedRatio;
+  r.pitch += (targetPitch + weightPitch - r.pitch) * Math.min(1, dt * 10);
   r.roll += (targetRoll - r.roll) * Math.min(1, dt * 10);
 
   // Wrong-way detection

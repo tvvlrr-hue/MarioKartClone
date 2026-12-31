@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ITEMS, ItemId, rollItemForRank } from '../data/items';
 import { RacerState, triggerBoost, triggerHit } from './KartPhysics';
 import { TrackSpline } from './TrackSpline';
+import { getGoldCoinTextures } from '../rendering/MaterialLibrary';
 import { WorldCoin, WorldItemBox } from '../rendering/TrackBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
 
@@ -157,14 +158,23 @@ export class ItemSystem {
   public readonly group = new THREE.Group();
   public hazards: ActiveHazard[] = [];
   public droppedCoins: DroppedCoin[] = [];
-  private droppedCoinGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.22, 12);
-  private droppedCoinMat = new THREE.MeshStandardMaterial({
-    color: '#fbbf24',
-    emissive: '#f59e0b',
-    emissiveIntensity: 0.65,
-    roughness: 0.2,
-    metalness: 0.88,
-  });
+  private droppedCoinGeo = new THREE.CylinderGeometry(0.88, 0.88, 0.22, 24);
+  private droppedCoinMat = (() => {
+    const coinPbr = getGoldCoinTextures();
+    return new THREE.MeshPhysicalMaterial({
+      color: '#ffd54f',
+      map: coinPbr.map,
+      bumpMap: coinPbr.bumpMap,
+      bumpScale: 0.08,
+      roughnessMap: coinPbr.roughnessMap ?? null,
+      roughness: 0.14,
+      metalness: 0.96,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.08,
+      emissive: '#b45309',
+      emissiveIntensity: 0.2,
+    });
+  })();
   private spline: TrackSpline;
   private particles: ParticleSystem;
   private cb: ItemCallbacks;
