@@ -25,6 +25,8 @@ export interface GameSettings {
   shadows: boolean;
   particles: boolean;
   dynamicCamera: boolean;
+  cameraShakeScale: number;
+  haptics: boolean;
   showMinimap: boolean;
   showSpeedometer: boolean;
   controls: ControlBindings;
@@ -56,6 +58,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   shadows: true,
   particles: true,
   dynamicCamera: true,
+  cameraShakeScale: 1.0,
+  haptics: true,
   showMinimap: true,
   showSpeedometer: true,
   controls: { ...DEFAULT_CONTROLS },

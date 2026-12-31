@@ -11,10 +11,15 @@ export interface RacerInput {
   pauseJustPressed: boolean;
 }
 
+const DRIFT_BUFFER_MS = 140;
+const ITEM_BUFFER_MS = 120;
+
 export class InputManager {
   private keys = new Set<string>();
   private justPressed = new Set<string>();
   private prevGamepadButtons = new Set<number>();
+  private driftBufferedUntil = 0;
+  private itemBufferedUntil = 0;
   private settings: SettingsStore;
 
   constructor(settings: SettingsStore) {
@@ -45,9 +50,26 @@ export class InputManager {
   private onBlur = () => {
     this.keys.clear();
     this.justPressed.clear();
+    this.driftBufferedUntil = 0;
+    this.itemBufferedUntil = 0;
   };
 
+  public pulseHaptics(strength = 0.5, durationMs = 120): void {
+    if (!this.settings.get().haptics) return;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const pad = pads[0] as (Gamepad & { vibrationActuator?: { playEffect?: (type: string, params: Record<string, number>) => Promise<string> } }) | null;
+    if (pad?.vibrationActuator?.playEffect) {
+      pad.vibrationActuator.playEffect('dual-rumble', {
+        startDelay: 0,
+        duration: durationMs,
+        weakMagnitude: Math.min(1, strength * 0.7),
+        strongMagnitude: Math.min(1, strength),
+      }).catch(() => {});
+    }
+  }
+
   public poll(): RacerInput {
+    const now = performance.now();
     const c = this.settings.get().controls;
     const isDown = (code: string) => this.keys.has(code);
     const wasJust = (code: string) => this.justPressed.has(code);
@@ -60,8 +82,8 @@ export class InputManager {
     let steer = (leftDown ? 1 : 0) - (rightDown ? 1 : 0);
 
     let driftHeld = isDown(c.drift) || isDown('ShiftLeft') || isDown('ShiftRight');
-    let driftJustPressed = wasJust(c.drift) || wasJust('ShiftLeft') || wasJust('ShiftRight');
-    let itemJustPressed = wasJust(c.item) || wasJust('KeyX') || wasJust('KeyK') || wasJust('Enter');
+    let rawDriftJust = wasJust(c.drift) || wasJust('ShiftLeft') || wasJust('ShiftRight');
+    let rawItemJust = wasJust(c.item) || wasJust('KeyX') || wasJust('KeyK') || wasJust('Enter');
     let lookBack = isDown(c.lookBack) || isDown('KeyB');
     let pauseJustPressed = wasJust(c.pause) || wasJust('KeyP');
 
@@ -93,11 +115,18 @@ export class InputManager {
       };
 
       if (rb) driftHeld = true;
-      if (btnJust(5, rb)) driftJustPressed = true;
-      if (btnJust(4, lb) || btnJust(2, xBtn)) itemJustPressed = true;
+      if (btnJust(5, rb)) rawDriftJust = true;
+      if (btnJust(4, lb) || btnJust(2, xBtn)) rawItemJust = true;
       if (pad.buttons[8]?.pressed) lookBack = true;
       if (btnJust(9, startBtn)) pauseJustPressed = true;
     }
+
+    // Input buffering (140ms drift/hop, 120ms item)
+    if (rawDriftJust) this.driftBufferedUntil = now + DRIFT_BUFFER_MS;
+    if (rawItemJust) this.itemBufferedUntil = now + ITEM_BUFFER_MS;
+
+    const driftJustPressed = rawDriftJust || now <= this.driftBufferedUntil;
+    const itemJustPressed = rawItemJust || now <= this.itemBufferedUntil;
 
     this.justPressed.clear();
 
@@ -111,6 +140,14 @@ export class InputManager {
       lookBack,
       pauseJustPressed,
     };
+  }
+
+  public consumeDriftBuffer(): void {
+    this.driftBufferedUntil = 0;
+  }
+
+  public consumeItemBuffer(): void {
+    this.itemBufferedUntil = 0;
   }
 
   public dispose(): void {

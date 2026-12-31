@@ -281,6 +281,11 @@ export function buildSettingsEl(opts: {
         <div class="field-row"><label>Shadows</label><input type="checkbox" data-field="shadows" ${s.shadows ? 'checked' : ''} /></div>
         <div class="field-row"><label>Particles & Sparks</label><input type="checkbox" data-field="particles" ${s.particles ? 'checked' : ''} /></div>
         <div class="field-row"><label>Dynamic FOV Camera</label><input type="checkbox" data-field="dynamicCamera" ${s.dynamicCamera ? 'checked' : ''} /></div>
+        <div class="field-row">
+          <label>Camera Shake (${Math.round(s.cameraShakeScale * 100)}%)</label>
+          <input type="range" min="0" max="1.5" step="0.1" data-field="cameraShakeScale" value="${s.cameraShakeScale}" />
+        </div>
+        <div class="field-row"><label>Gamepad Haptics</label><input type="checkbox" data-field="haptics" ${s.haptics ? 'checked' : ''} /></div>
         <div class="field-row"><label>Show Minimap</label><input type="checkbox" data-field="showMinimap" ${s.showMinimap ? 'checked' : ''} /></div>
         <div class="field-row"><label>Show Speedometer</label><input type="checkbox" data-field="showSpeedometer" ${s.showSpeedometer ? 'checked' : ''} /></div>
       </div>
@@ -308,14 +313,14 @@ export function buildSettingsEl(opts: {
     opts.settings.update({ playerName: (e.target as HTMLInputElement).value.trim() || 'Racer' });
   });
 
-  (['masterVolume', 'musicVolume', 'sfxVolume'] as const).forEach((field) => {
+  (['masterVolume', 'musicVolume', 'sfxVolume', 'cameraShakeScale'] as const).forEach((field) => {
     el.querySelector(`[data-field="${field}"]`)?.addEventListener('input', (e) => {
       opts.settings.update({ [field]: Number((e.target as HTMLInputElement).value) });
       opts.onApply();
     });
   });
 
-  (['muted', 'shadows', 'particles', 'dynamicCamera', 'showMinimap', 'showSpeedometer'] as const).forEach((field) => {
+  (['muted', 'shadows', 'particles', 'dynamicCamera', 'haptics', 'showMinimap', 'showSpeedometer'] as const).forEach((field) => {
     el.querySelector(`[data-field="${field}"]`)?.addEventListener('change', (e) => {
       opts.settings.update({ [field]: (e.target as HTMLInputElement).checked });
       opts.onApply();

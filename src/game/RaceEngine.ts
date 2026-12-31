@@ -3,6 +3,7 @@ import { CCClass, TrackDef, getTrack } from '../data/tracks';
 import { Loadout, buildAIRivalLoadouts, getCharacter } from '../data/roster';
 import { AudioEngine } from '../audio/AudioEngine';
 import { logger } from '../debug/Logger';
+import { bugSnap } from '../debug/BugSnap';
 import { SettingsStore } from '../storage/SettingsStore';
 import { GhostRecording, GhostSample, LeaderboardStore } from '../storage/LeaderboardStore';
 import { TrackSpline } from './TrackSpline';
@@ -17,9 +18,11 @@ import {
   createRacerState,
   normalizeAngle,
   stepRacerPhysics,
+  triggerBoost,
 } from './KartPhysics';
 import { AIController } from './AIController';
 import { ItemNetworkAction, ItemSystem } from './ItemSystem';
+import { ITEMS, ItemId } from '../data/items';
 
 export type RaceMode = 'GP' | 'VS' | 'TT' | 'ONLINE';
 
@@ -45,6 +48,8 @@ export interface RaceConfig {
   onSendNetState?: (state: NetRacerState) => void;
   onSendNetItem?: (action: ItemNetworkAction) => void;
   onFatalError?: (message: string) => void;
+  botMode?: boolean;
+  skipCountdown?: boolean;
 }
 
 export interface NetRacerState {
@@ -139,10 +144,18 @@ export class RaceEngine {
   private resultsEmitted = false;
   private lastNetSendMs = 0;
 
-  // Camera smoothing
+  // Fixed-timestep accumulator (60Hz physics — zero variable-dt tunneling!)
+  private static readonly FIXED_DT = 1 / 60;
+  private simAccumulator = 0;
+  private botMode = false;
+
+  // Multi-layer camera rig state
   private camPos = new THREE.Vector3();
   private camLook = new THREE.Vector3();
   private camInitialized = false;
+  private camTrauma = 0;
+  private camLagDist = 0;
+  private camDriftSwing = 0;
 
   constructor(
     container: HTMLElement,
@@ -192,14 +205,14 @@ export class RaceEngine {
       1400
     );
 
-    // Lighting tailored to theme
-    const hemiSky = trackDef.theme === 'sunburst' ? 0xdbeafe : trackDef.theme === 'magma' ? 0xfb923c : 0x6366f1;
-    const hemiGround = trackDef.theme === 'sunburst' ? 0x166534 : trackDef.theme === 'magma' ? 0x451a03 : 0x090420;
-    this.scene.add(new THREE.HemisphereLight(hemiSky, hemiGround, trackDef.theme === 'sunburst' ? 1.1 : 0.85));
+    // Lighting tailored to theme (bright sunny Mario Kart daylight on Sunburst!)
+    const hemiSky = trackDef.theme === 'sunburst' ? 0xffffff : trackDef.theme === 'magma' ? 0xfb923c : 0x818cf8;
+    const hemiGround = trackDef.theme === 'sunburst' ? 0x4ade80 : trackDef.theme === 'magma' ? 0x451a03 : 0x1e1b4b;
+    this.scene.add(new THREE.HemisphereLight(hemiSky, hemiGround, trackDef.theme === 'sunburst' ? 1.45 : 1.05));
 
     const sun = new THREE.DirectionalLight(
-      trackDef.theme === 'sunburst' ? 0xfff7ed : trackDef.theme === 'magma' ? 0xffedd5 : 0xe0f2fe,
-      trackDef.theme === 'sunburst' ? 1.95 : 1.35
+      trackDef.theme === 'sunburst' ? 0xffffff : trackDef.theme === 'magma' ? 0xffedd5 : 0xe0f2fe,
+      trackDef.theme === 'sunburst' ? 2.4 : 1.5
     );
     sun.position.set(160, 260, 120);
     if (this.renderer.shadowMap.enabled) {
@@ -231,15 +244,35 @@ export class RaceEngine {
       onShellFire: () => this.audio.playShellFire(),
       onBounce: () => this.audio.playBounce(),
       onHit: (r) => {
-        if (r.isLocal) this.audio.playHit();
+        if (r.isLocal) {
+          this.audio.playHit();
+          this.camTrauma = Math.min(1, this.camTrauma + 0.65);
+          this.input.pulseHaptics(0.85, 220);
+        }
       },
-      onExplosion: () => this.audio.playExplosion(),
+      onExplosion: (pos) => {
+        this.audio.playExplosion();
+        const local = this.racers.find((r) => r.isLocal);
+        if (local && local.pos.distanceTo(pos) < 55) {
+          this.camTrauma = Math.min(1, this.camTrauma + 0.85);
+          this.input.pulseHaptics(1.0, 280);
+        }
+      },
       onLightning: () => {
         this.lightningFlash = 1.0;
+        this.camTrauma = Math.min(1, this.camTrauma + 0.7);
+        this.input.pulseHaptics(0.9, 250);
         this.audio.playLightning();
       },
       onInk: () => this.audio.playInk(),
-      onBoost: () => this.audio.playBoost('mushroom'),
+      onBoost: (r) => {
+        this.audio.playBoost('mushroom');
+        if (r.isLocal) {
+          this.camTrauma = Math.min(1, this.camTrauma + 0.28);
+          this.input.pulseHaptics(0.45, 110);
+          bugSnap.telemetry.boostsTriggered += 1;
+        }
+      },
       onRemoteItemAction: (a) => this.config.onSendNetItem?.(a),
     });
     this.scene.add(this.itemSystem.group);
@@ -267,10 +300,26 @@ export class RaceEngine {
       }
     }
 
+    this.botMode = Boolean(config.botMode);
+    if (config.skipCountdown) {
+      this.countdownTimer = 0;
+      this.lastCountdownStage = 0;
+      this.builtTrack.setStartLightState('go');
+    }
+    bugSnap.resetRaceMetrics(config.trackId, config.mode, config.cc, this.botMode);
+    bugSnap.setStateProvider(() => ({
+      screen: `racing:${config.trackId}`,
+      trackId: config.trackId,
+      mode: config.mode,
+      cc: config.cc,
+      botMode: this.botMode,
+      canvas: this.renderer.domElement,
+    }));
+
     window.addEventListener('resize', this.onResize);
     this.audio.playMusic(trackDef.musicThemeId, false);
     this.audio.startEngine();
-    logger.info('RACE', `Track built (${this.spline.sampleCount} spline samples, ${this.racers.length} racers)`);
+    logger.info('RACE', `Track built (${this.spline.sampleCount} spline samples, ${this.racers.length} racers, bot=${this.botMode}, skipCountdown=${Boolean(config.skipCountdown)})`);
   }
 
   private setupRacers(): void {
@@ -384,7 +433,7 @@ export class RaceEngine {
     try {
       const rawDt = (now - this.lastFrameTime) / 1000;
       this.lastFrameTime = now;
-      const dt = Math.min(0.05, Math.max(0.001, rawDt));
+      const frameDt = Math.min(0.08, Math.max(0.001, rawDt));
 
       const localInput = this.input.poll();
       if (localInput.pauseJustPressed) {
@@ -392,13 +441,42 @@ export class RaceEngine {
       }
 
       if (!this.paused) {
-        this.elapsedClock += dt;
-        this.stepSimulation(dt, localInput);
+        // Deterministic fixed-timestep physics accumulator (60Hz, max 4 substeps per frame)
+        this.simAccumulator += frameDt;
+        let substeps = 0;
+        while (this.simAccumulator >= RaceEngine.FIXED_DT && substeps < 4) {
+          this.elapsedClock += RaceEngine.FIXED_DT;
+          this.stepSimulation(RaceEngine.FIXED_DT, localInput);
+          this.simAccumulator -= RaceEngine.FIXED_DT;
+          substeps++;
+        }
+        if (substeps === 4) this.simAccumulator = 0;
       } else {
         this.audio.updateEngine(0, false, false, true);
       }
 
-      this.updateCamera(dt, localInput.lookBack);
+      const local = this.racers.find((r) => r.isLocal);
+      if (local) {
+        bugSnap.recordFrame({
+          dtMs: frameDt * 1000,
+          screen: `racing:${this.config.trackId}`,
+          x: local.pos.x,
+          y: local.pos.y,
+          z: local.pos.z,
+          yaw: local.yaw,
+          speed: local.speed,
+          lap: Math.min(this.spline.track.laps, local.lap + 1),
+          s: local.s,
+          rank: local.rank,
+          surface: local.lastProjection.surface,
+          driftTier: local.driftTier,
+          gliding: local.gliding,
+          distanceTraveled: local.distanceTraveled,
+          coins: local.coins,
+        });
+      }
+
+      this.updateCamera(frameDt, localInput.lookBack);
       this.renderer.render(this.scene, this.camera);
       this.emitHUD();
 
@@ -487,20 +565,51 @@ export class RaceEngine {
         continue;
       }
 
-      const inp = r.finished
-        ? this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, leaderProgress, false)
+      const inp = r.finished || (r.isLocal && this.botMode)
+        ? this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive)
         : r.isLocal
           ? localInput
-          : this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, leaderProgress, countdownActive);
+          : this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive);
 
       if (!countdownActive && inp.itemJustPressed && !r.finished) {
+        if (r.isLocal && (r.heldItem || r.rouletteTimer > 0)) {
+          this.input.consumeItemBuffer();
+          if (r.heldItem) bugSnap.telemetry.itemsUsed += 1;
+        }
         this.itemSystem.useItem(r, this.racers, inp.lookBack);
       }
 
       stepRacerPhysics(r, inp, this.spline, this.config.cc, dt, this.raceTimeMs, countdownActive, {
-        onHop: (rx) => rx.isLocal && this.audio.playHop(),
-        onDriftTier: (rx, tier) => rx.isLocal && this.audio.playDriftTier(tier),
-        onBoost: (rx, kind) => rx.isLocal && this.audio.playBoost(kind),
+        onHop: (rx) => {
+          if (rx.isLocal) {
+            this.audio.playHop();
+            this.input.pulseHaptics(0.22, 55);
+          }
+        },
+        onDriftConsumed: () => {
+          this.input.consumeDriftBuffer();
+        },
+        onDriftTier: (rx, tier) => {
+          if (rx.isLocal) {
+            this.audio.playDriftTier(tier);
+            this.input.pulseHaptics(0.2 + tier * 0.1, 65);
+            bugSnap.telemetry.driftsTriggered += 1;
+          }
+        },
+        onBoost: (rx, kind) => {
+          if (rx.isLocal) {
+            this.audio.playBoost(kind);
+            this.camTrauma = Math.min(1, this.camTrauma + (kind === 'mini' ? 0.18 : 0.34));
+            this.input.pulseHaptics(kind === 'mini' ? 0.35 : 0.6, 120);
+            bugSnap.telemetry.boostsTriggered += 1;
+          }
+        },
+        onLandingImpact: (rx, impact) => {
+          if (rx.isLocal) {
+            this.camTrauma = Math.min(1, this.camTrauma + Math.min(0.45, impact * 0.015));
+            this.input.pulseHaptics(Math.min(0.55, impact * 0.02), 80);
+          }
+        },
         onGliderOpen: (rx) => rx.isLocal && this.audio.playGliderOpen(),
         onLap: (rx, newLap, isFinal) => {
           if (rx.isLocal) {
@@ -576,6 +685,59 @@ export class RaceEngine {
       }
     }
 
+    // Active Slipstreaming / Drafting behind rivals!
+    if (!countdownActive) {
+      for (const r of this.racers) {
+        if (r.isRemote || r.finished || r.speed < 24 || r.gliding) {
+          r.slipTimer = 0;
+          continue;
+        }
+        const fx = Math.sin(r.yaw);
+        const fz = Math.cos(r.yaw);
+        let drafting = false;
+        for (const o of this.racers) {
+          if (o.id === r.id) continue;
+          const dx = o.pos.x - r.pos.x;
+          const dz = o.pos.z - r.pos.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq > 16 && dSq < 484) {
+            const d = Math.sqrt(dSq);
+            const dot = (dx * fx + dz * fz) / d;
+            if (dot > 0.9) {
+              drafting = true;
+              break;
+            }
+          }
+        }
+        if (drafting) {
+          r.slipTimer += dt;
+          if (r.isLocal && Math.random() < 0.35) {
+            this.particles.spawn({
+              pos: r.pos.clone().add(new THREE.Vector3(fx * 2.4 + (Math.random() - 0.5) * 2, 1.1, fz * 2.4 + (Math.random() - 0.5) * 2)),
+              vel: new THREE.Vector3(-fx * 18, 0, -fz * 18),
+              color: 0xe0f2fe,
+              size: 0.45,
+              maxAge: 0.22,
+              gravity: 0,
+            });
+          }
+          if (r.slipTimer >= 1.25) {
+            r.slipTimer = 0;
+            triggerBoost(r, 1.1, 0.32, 0x38bdf8);
+            if (r.isLocal) {
+              this.audio.playBoost('pad');
+              this.camTrauma = Math.min(1, this.camTrauma + 0.3);
+              bugSnap.telemetry.slipstreamsTriggered += 1;
+              bugSnap.telemetry.boostsTriggered += 1;
+              this.showBanner('SLIPSTREAM!', '#38bdf8', 0.95);
+            }
+          }
+        } else {
+          r.slipTimer = Math.max(0, r.slipTimer - dt * 1.5);
+        }
+      }
+    }
+
     // Update live rankings (1..N)
     const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
     sorted.forEach((r, idx) => (r.rank = idx + 1));
@@ -596,12 +758,22 @@ export class RaceEngine {
       const scale = r.shrunkTimer > 0 && r.starTimer <= 0 ? 0.56 : 1.0;
       km.root.scale.setScalar(scale);
 
-      const spinVisual = r.spinoutTimer > 0 ? r.spinoutTimer * 12 : r.trickTimer > 0 ? r.trickTimer * Math.PI * 3 : 0;
+      const spinVisual = r.spinoutTimer > 0 ? r.spinoutTimer * 12 : r.trickTimer > 0 ? r.trickTimer * Math.PI * 3 : r.driftVisualAngle;
+      km.bodyPivot.position.y = r.suspOffset;
       km.bodyPivot.rotation.set(r.pitch, spinVisual, r.roll);
       km.setWheelAnim(r.visualSteer, r.wheelSpin);
       km.setGliderOpen(r.gliderOpenAmt);
       km.setBoostFlame(r.boostTimer > 0 ? 1.0 : 0, r.boostColor);
       km.setStarEffect(r.starTimer > 0, this.elapsedClock);
+      km.setHeldTrailItem(r.heldItem);
+
+      // Anchor contact shadow directly on the road plane below kart
+      const groundY = r.lastProjection.center.y + r.lastProjection.left.y * r.lastProjection.lateral;
+      const alt = Math.max(0, r.pos.y - groundY);
+      km.shadowDisc.position.y = -alt + 0.08;
+      const shScale = Math.max(0.35, 1 - alt * 0.035);
+      km.shadowDisc.scale.setScalar(shScale);
+      km.shadowDisc.visible = r.lastProjection.surface !== 'void' || alt < 18;
 
       if (r.boostTimer > 0 && Math.random() < 0.5) {
         const back = new THREE.Vector3(-Math.sin(r.yaw) * 1.9, 0.7, -Math.cos(r.yaw) * 1.9).add(r.pos);
@@ -681,7 +853,12 @@ export class RaceEngine {
 
   private updateCamera(dt: number, lookBack: boolean): void {
     const local = this.racers.find((r) => r.isLocal)!;
-    const dyn = this.settings.get().dynamicCamera;
+    const s = this.settings.get();
+    const dyn = s.dynamicCamera;
+    const shakeScale = s.cameraShakeScale ?? 1.0;
+
+    // Decay trauma
+    if (this.camTrauma > 0) this.camTrauma = Math.max(0, this.camTrauma - dt * 1.9);
 
     if (local.finished) {
       // Celebratory orbit cam
@@ -699,16 +876,30 @@ export class RaceEngine {
     }
 
     const dirSign = lookBack ? -1 : 1;
-    const dist = dyn ? (local.gliding ? 11.8 : 9.4) : 9.6;
+    // Layer 1: speed/boost lag distance + critically damped follow
+    const targetLag = dyn ? (local.boostTimer > 0 ? 1.55 : Math.min(0.65, Math.abs(local.speed) * 0.012)) : 0;
+    this.camLagDist += (targetLag - this.camLagDist) * Math.min(1, dt * 7);
+
+    // Layer 2: drift look-ahead lateral swing (swings slightly outside drift to open sightline into apex)
+    const targetSwing = dyn && local.drifting ? -local.driftDir * 1.65 : 0;
+    this.camDriftSwing += (targetSwing - this.camDriftSwing) * Math.min(1, dt * 5.5);
+
+    const dist = (dyn ? (local.gliding ? 11.8 : 9.4) : 9.6) + this.camLagDist;
     const height = dyn ? (local.gliding ? 5.6 : 4.4) : 4.6;
     const backX = -Math.sin(local.yaw) * dist * dirSign;
     const backZ = -Math.cos(local.yaw) * dist * dirSign;
+    const rightX = Math.cos(local.yaw);
+    const rightZ = -Math.sin(local.yaw);
 
-    const desiredPos = new THREE.Vector3(local.pos.x + backX, local.pos.y + height, local.pos.z + backZ);
+    const desiredPos = new THREE.Vector3(
+      local.pos.x + backX + rightX * this.camDriftSwing,
+      local.pos.y + height,
+      local.pos.z + backZ + rightZ * this.camDriftSwing
+    );
     const desiredLook = new THREE.Vector3(
-      local.pos.x + Math.sin(local.yaw) * 6.5 * dirSign,
+      local.pos.x + Math.sin(local.yaw) * 6.8 * dirSign,
       local.pos.y + 1.85,
-      local.pos.z + Math.cos(local.yaw) * 6.5 * dirSign
+      local.pos.z + Math.cos(local.yaw) * 6.8 * dirSign
     );
 
     if (!this.camInitialized) {
@@ -716,18 +907,112 @@ export class RaceEngine {
       this.camLook.copy(desiredLook);
       this.camInitialized = true;
     } else {
-      const follow = Math.min(1, dt * (lookBack ? 18 : 8.5));
+      const follow = Math.min(1, dt * (lookBack ? 18 : 9.0));
       this.camPos.lerp(desiredPos, follow);
       this.camLook.lerp(desiredLook, Math.min(1, dt * 14));
     }
 
+    // Layer 3: surface vibration + trauma impact shake (scaled by cameraShakeScale!)
+    const surfaceVib =
+      local.grounded && Math.abs(local.speed) > 10
+        ? local.lastProjection.surface === 'offroad'
+          ? 0.14
+          : local.lastProjection.surface === 'curb'
+            ? 0.09
+            : 0.014
+        : 0;
+    const traumaAmp = this.camTrauma * this.camTrauma * 0.55;
+    const totalShake = (surfaceVib + traumaAmp) * shakeScale;
+
     this.camera.position.copy(this.camPos);
+    if (totalShake > 0.002) {
+      this.camera.position.x += Math.sin(this.elapsedClock * 47.3) * totalShake;
+      this.camera.position.y += Math.cos(this.elapsedClock * 53.7) * totalShake * 0.8;
+    }
     this.camera.lookAt(this.camLook);
 
-    // Dynamic FOV boost kick
-    const targetFov = dyn && local.boostTimer > 0 ? 74 : dyn && local.gliding ? 68 : 62;
+    // Layer 4: smooth velocity-coupled dynamic FOV
+    const speedNorm = Math.min(1, Math.abs(local.speed) / 55);
+    const targetFov = dyn
+      ? local.boostTimer > 0
+        ? 76
+        : local.gliding
+          ? 70
+          : 60 + speedNorm * 6
+      : 62;
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
     this.camera.updateProjectionMatrix();
+  }
+
+  // ===== Sandbox / Debug Helpers (F1 Menu) =====
+  public giveLocalItem(itemId: ItemId): void {
+    const local = this.racers.find((r) => r.isLocal);
+    if (!local) return;
+    local.rouletteTimer = 0;
+    local.heldItem = itemId;
+    local.itemCharges = ITEMS[itemId].charges;
+    logger.info('SANDBOX', `Gave local player ${ITEMS[itemId].name}`);
+  }
+
+  public triggerLocalBoost(): void {
+    const local = this.racers.find((r) => r.isLocal);
+    if (!local) return;
+    triggerBoost(local, 1.8, 0.42, 0x00f5ff);
+    this.camTrauma = Math.min(1, this.camTrauma + 0.35);
+    this.audio.playBoost('mushroom');
+  }
+
+  public toggleBotMode(): boolean {
+    this.botMode = !this.botMode;
+    bugSnap.telemetry.botMode = this.botMode;
+    logger.info('SANDBOX', `Autopilot bot mode -> ${this.botMode}`);
+    return this.botMode;
+  }
+
+  public warpLocalToGlider(): void {
+    const local = this.racers.find((r) => r.isLocal);
+    const glider = this.spline.features.find((f) => f.kind === 'glider');
+    if (!local || !glider) return;
+    const preS = (glider.s - 18 / this.spline.totalLength + 1) % 1;
+    const sm = this.spline.sampleAtS(preS);
+    local.pos.copy(sm.pos).addScaledVector(sm.up, 0.6);
+    local.yaw = Math.atan2(sm.forward.x, sm.forward.z);
+    local.speed = 46;
+    local.s = preS;
+    local.sampleIdx = sm.idx;
+    logger.info('SANDBOX', 'Warped local player to glider ramp approach');
+  }
+
+  public jumpToFinalLap(): void {
+    const local = this.racers.find((r) => r.isLocal);
+    if (!local) return;
+    local.lap = Math.max(0, this.spline.track.laps - 1);
+    this.audio.setFinalLap(true);
+    this.audio.playLap(true);
+    this.showBanner('FINAL LAP!', '#ff4d6d', 2.0);
+  }
+
+  public finishNow(): void {
+    const local = this.racers.find((r) => r.isLocal);
+    if (!local || local.finished) return;
+    local.lap = this.spline.track.laps;
+    local.finished = true;
+    local.finishTimeMs = Math.max(1000, this.raceTimeMs);
+    this.emitResults();
+  }
+
+  public getDebugSnapshot(): string {
+    const local = this.racers.find((r) => r.isLocal);
+    if (!local) return 'No active race';
+    const t = bugSnap.telemetry;
+    return [
+      `Track: ${this.spline.track.id} (${this.config.cc}cc) · Bot: ${this.botMode ? 'ON' : 'OFF'}`,
+      `Pos: (${local.pos.x.toFixed(1)}, ${local.pos.y.toFixed(1)}, ${local.pos.z.toFixed(1)})`,
+      `Speed: ${local.speed.toFixed(1)} | Max: ${t.maxSpeed.toFixed(1)} | Dist: ${t.distanceTraveled.toFixed(0)}`,
+      `Surface: ${local.lastProjection.surface} | DriftT: ${local.driftTier} | Glide: ${local.gliding}`,
+      `Susp: ${local.suspOffset.toFixed(3)} | Slip: ${local.slipTimer.toFixed(2)}s`,
+      `FPS: ${t.avgFps} | P95: ${t.p95Ms}ms | NaNs: ${t.nanCount}`,
+    ].join('\n');
   }
 
   private showBanner(text: string, color: string, duration: number): void {

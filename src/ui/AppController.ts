@@ -1,5 +1,6 @@
 import { AudioEngine } from '../audio/AudioEngine';
 import { logger } from '../debug/Logger';
+import { bugSnap } from '../debug/BugSnap';
 import { CCClass, TRACKS } from '../data/tracks';
 import { getCharacter, getKart } from '../data/roster';
 import { SettingsStore } from '../storage/SettingsStore';
@@ -10,6 +11,7 @@ import { LobbyState, MultiplayerManager } from '../net/MultiplayerManager';
 import { GarageUI } from './GarageUI';
 import { HUD } from './HUD';
 import { LogDrawer } from './LogDrawer';
+import { DebugSandbox } from './DebugSandbox';
 import {
   buildLeaderboardEl,
   buildMainMenuEl,
@@ -29,6 +31,7 @@ export class AppController {
   private uiLayer: HTMLDivElement;
   private musicChip: HTMLButtonElement;
   private logDrawer: LogDrawer;
+  private sandbox: DebugSandbox;
 
   private audio = new AudioEngine();
   private settings = new SettingsStore();
@@ -69,12 +72,31 @@ export class AppController {
     });
 
     this.logDrawer = new LogDrawer();
+    this.sandbox = new DebugSandbox({
+      isInRace: () => this.raceEngine !== null,
+      onGiveItem: (item) => this.raceEngine?.giveLocalItem(item),
+      onBoost: () => this.raceEngine?.triggerLocalBoost(),
+      onToggleBot: () => this.raceEngine?.toggleBotMode() ?? false,
+      onWarpGlider: () => this.raceEngine?.warpLocalToGlider(),
+      onFinalLap: () => this.raceEngine?.jumpToFinalLap(),
+      onFinishNow: () => this.raceEngine?.finishNow(),
+      onSwitchTrack: (trackId, cc) => {
+        this.selectedTrackId = trackId;
+        this.selectedCC = cc;
+        this.pendingMode = 'VS';
+        this.startRace(trackId, cc, 'VS');
+      },
+      onOpenLogs: () => this.logDrawer.setOpen(true),
+      getReadout: () => this.raceEngine ? this.raceEngine.getDebugSnapshot() : `Screen: ${this.screen}\n(Start a race for live physics telemetry)`,
+    });
+    this.logDrawer.onOpenSandbox = () => this.sandbox.setOpen(true);
 
     this.root.appendChild(this.stageLayer);
     this.root.appendChild(this.uiLayer);
     this.root.appendChild(this.musicChip);
     this.root.appendChild(this.logDrawer.chip);
     this.root.appendChild(this.logDrawer.overlay);
+    this.root.appendChild(this.sandbox.el);
 
     this.mp = new MultiplayerManager({
       onLobbyChange: () => {
@@ -108,8 +130,27 @@ export class AppController {
 
     this.syncAudioVolumes();
     this.updateMusicChip();
-    this.ensureShowroom();
-    this.showScreen('menu');
+
+    // Direct-boot CLI/URL playtest flags (Starter Pack 09 Autonomous Playtest Protocol)
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      const trackParam = params.get('track') || TRACKS[0].id;
+      const trackId = TRACKS.some((t) => t.id === trackParam) ? trackParam : TRACKS[0].id;
+      const ccNum = Number(params.get('cc') || 150);
+      const cc = ([50, 100, 150, 200].includes(ccNum) ? ccNum : 150) as CCClass;
+      const modeParam = (params.get('mode') || 'VS').toUpperCase();
+      const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' ? modeParam : 'VS';
+      const botMode = params.get('bot') === '1';
+      const skipCountdown = params.get('skipCountdown') === '1';
+      this.selectedTrackId = trackId;
+      this.selectedCC = cc;
+      this.pendingMode = mode;
+      logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown}`);
+      this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown });
+    } else {
+      this.ensureShowroom();
+      this.showScreen('menu');
+    }
   }
 
   private syncAudioVolumes(): void {
@@ -121,6 +162,7 @@ export class AppController {
     const s = this.settings.get();
     this.musicChip.textContent = s.muted ? '🔇 Audio Off' : '♪ Music On';
     this.musicChip.style.display = this.screen === 'racing' ? 'none' : 'inline-flex';
+    document.body.classList.toggle('is-racing', this.screen === 'racing');
   }
 
   private ensureShowroom(): void {
@@ -155,6 +197,8 @@ export class AppController {
 
   private showScreen(name: ScreenName): void {
     this.screen = name;
+    bugSnap.telemetry.screen = name;
+    bugSnap.telemetry.booted = true;
     logger.info('UI', `Screen -> ${name}`);
     this.logDrawer.setContext(name, this.showroom?.gpuInfo);
     if (name !== 'racing') {
@@ -370,7 +414,13 @@ export class AppController {
     this.uiLayer.appendChild(box);
   }
 
-  private startRace(trackId: string, cc: CCClass, mode: RaceMode, participants?: RaceParticipant[]): void {
+  private startRace(
+    trackId: string,
+    cc: CCClass,
+    mode: RaceMode,
+    participants?: RaceParticipant[],
+    opts?: { botMode?: boolean; skipCountdown?: boolean }
+  ): void {
     this.destroyShowroom();
     this.teardownRace();
     this.screen = 'racing';
@@ -381,7 +431,7 @@ export class AppController {
     const s = this.settings.get();
     this.hud = new HUD({
       onResume: () => this.raceEngine?.setPaused(false),
-      onRestart: () => this.startRace(trackId, cc, mode, participants),
+      onRestart: () => this.startRace(trackId, cc, mode, participants, opts),
       onQuit: () => {
         if (mode === 'ONLINE') this.mp.disconnect();
         this.showScreen('menu');
@@ -402,6 +452,8 @@ export class AppController {
         localLoadout: s.lastLoadout,
         localName: s.playerName,
         participants,
+        botMode: opts?.botMode,
+        skipCountdown: opts?.skipCountdown,
         onHUDUpdate: (hudState) => this.hud?.update(hudState),
         onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
         onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,

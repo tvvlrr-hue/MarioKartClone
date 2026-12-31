@@ -24,10 +24,12 @@ export interface BuiltKart {
   sparkAnchors: [THREE.Object3D, THREE.Object3D]; // left, right rear tires
   trailItemAnchor: THREE.Object3D;
   bodyMaterials: THREE.MeshStandardMaterial[];
+  shadowDisc: THREE.Mesh;
   setStarEffect: (active: boolean, time: number) => void;
   setGliderOpen: (openAmount: number) => void;
   setBoostFlame: (intensity: number, colorHex?: number) => void;
   setWheelAnim: (steerRad: number, spinDeltaRad: number) => void;
+  setHeldTrailItem: (itemId: string | null) => void;
 }
 
 function stdMat(color: string | number, roughness = 0.35, metalness = 0.25, emissive?: string | number, emissiveIntensity = 0): THREE.MeshStandardMaterial {
@@ -545,8 +547,47 @@ export function buildKartMesh(loadout: Loadout): BuiltKart {
   bodyPivot.add(sparkL, sparkR);
 
   const trailItemAnchor = new THREE.Object3D();
-  trailItemAnchor.position.set(0, 0.65, -2.05);
+  trailItemAnchor.position.set(0, 0.72, -2.05);
   bodyPivot.add(trailItemAnchor);
+
+  // Soft contact shadow disc anchored beneath the kart (adds depth on ground & jumps)
+  const shadowDisc = new THREE.Mesh(
+    new THREE.CircleGeometry(1.55, 20),
+    new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false })
+  );
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.set(0, 0.06, 0);
+  root.add(shadowDisc);
+
+  // Visual held trailing item (banana / green shell / red shell)
+  let currentTrailKind: string | null = null;
+  let currentTrailMesh: THREE.Object3D | null = null;
+  const setHeldTrailItem = (itemId: string | null) => {
+    const allowed = itemId === 'banana' || itemId === 'green_shell' || itemId === 'red_shell' ? itemId : null;
+    if (allowed === currentTrailKind) return;
+    currentTrailKind = allowed;
+    if (currentTrailMesh) {
+      trailItemAnchor.remove(currentTrailMesh);
+      currentTrailMesh = null;
+    }
+    if (!allowed) return;
+    const g = new THREE.Group();
+    if (allowed === 'banana') {
+      const body = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.9, 8), stdMat('#facc15', 0.35, 0.1));
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.24, 6), stdMat('#78350f', 0.8, 0.05));
+      stem.position.y = 0.52;
+      g.add(body, stem);
+    } else {
+      const col = allowed === 'green_shell' ? '#22c55e' : '#ef4444';
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.58, 12, 8), stdMat(col, 0.25, 0.35));
+      dome.scale.set(1, 0.72, 1);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.1, 6, 14), stdMat('#fef9c3', 0.5, 0.1));
+      rim.rotation.x = Math.PI / 2;
+      g.add(dome, rim);
+    }
+    trailItemAnchor.add(g);
+    currentTrailMesh = g;
+  };
 
   const baseEmissives = bodyMaterials.map((m) => ({
     color: m.emissive.clone(),
@@ -611,9 +652,11 @@ export function buildKartMesh(loadout: Loadout): BuiltKart {
     sparkAnchors: [sparkL, sparkR],
     trailItemAnchor,
     bodyMaterials,
+    shadowDisc,
     setStarEffect,
     setGliderOpen,
     setBoostFlame,
     setWheelAnim,
+    setHeldTrailItem,
   };
 }

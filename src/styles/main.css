@@ -803,6 +803,12 @@ html, body, #app {
   border-color: var(--accent-cyan);
 }
 
+body.is-racing .log-chip {
+  right: auto;
+  left: 138px;
+  top: 22px;
+}
+
 .log-badge {
   display: inline-flex;
   align-items: center;
@@ -924,4 +930,86 @@ html, body, #app {
   border-radius: 12px;
   font-size: 12px;
   line-height: 1.45;
+}
+
+/* ===== Dev Sandbox Overlay (F1) ===== */
+.sandbox-panel {
+  position: fixed;
+  top: 64px;
+  left: 20px;
+  width: 288px;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: rgba(7, 11, 26, 0.94);
+  border: 2px solid rgba(255, 209, 59, 0.55);
+  border-radius: 14px;
+  backdrop-filter: blur(12px);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.75);
+}
+
+.sandbox-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  color: var(--accent-gold);
+}
+
+.sandbox-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sandbox-label {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent-cyan);
+}
+
+.sandbox-readout {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: #020617;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #e2e8f0;
+  white-space: pre-wrap;
+}
+
+.sandbox-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.sandbox-grid-items {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+
+.sandbox-item-btn {
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 19px;
+  cursor: pointer;
+}
+
+.sandbox-item-btn:hover {
+  background: rgba(255, 209, 59, 0.25);
+  border-color: var(--accent-gold);
 }

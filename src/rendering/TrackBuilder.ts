@@ -241,8 +241,8 @@ function buildRibbon(
     const b = a + 1;
     const c = a + 2;
     const d = a + 3;
-    // Right-handed outward (+up) winding: left->right->nextLeft
-    indices.push(a, c, b, b, c, d);
+    // Right-handed outward (+up) winding: (b-a) x (c-a) = (-left) x forward = +up
+    indices.push(a, b, c, b, d, c);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -275,10 +275,11 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   );
   const roadMat = new THREE.MeshStandardMaterial({
     map: roadTex,
-    roughness: track.theme === 'rainbow' ? 0.2 : 0.72,
-    metalness: track.theme === 'rainbow' ? 0.3 : 0.1,
-    emissive: track.theme === 'rainbow' ? new THREE.Color('#6b21a8') : new THREE.Color('#000000'),
-    emissiveIntensity: track.theme === 'rainbow' ? 0.35 : 0,
+    roughness: track.theme === 'rainbow' ? 0.25 : 0.72,
+    metalness: track.theme === 'rainbow' ? 0.2 : 0.08,
+    emissive: track.theme === 'rainbow' ? new THREE.Color('#ffffff') : new THREE.Color('#000000'),
+    emissiveMap: track.theme === 'rainbow' ? roadTex : null,
+    emissiveIntensity: track.theme === 'rainbow' ? 0.68 : 0,
     side: THREE.DoubleSide,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -307,8 +308,9 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
   const curbMat = new THREE.MeshStandardMaterial({
     map: curbTex,
     roughness: 0.65,
-    emissive: track.theme === 'neon' || track.theme === 'rainbow' ? track.curbColorA : '#000000',
-    emissiveIntensity: track.theme === 'neon' || track.theme === 'rainbow' ? 0.35 : 0,
+    emissive: track.theme === 'neon' || track.theme === 'rainbow' ? '#ffffff' : '#000000',
+    emissiveMap: track.theme === 'neon' || track.theme === 'rainbow' ? curbTex : null,
+    emissiveIntensity: track.theme === 'neon' || track.theme === 'rainbow' ? 0.45 : 0,
     side: THREE.DoubleSide,
   });
   const curbLGeo = buildRibbon(spline, (i) => spline.samples[i].halfWidth + 1.15, (i) => spline.samples[i].halfWidth - 0.15, 0.08, uvRepeatV * 4);
@@ -508,8 +510,9 @@ export function buildTrackScene(spline: TrackSpline): BuiltTrack {
     }
   }
 
-  // Theme Scenery
+  // Theme Scenery + Sharp-Turn Sightline Chevrons + Overhead Arches + Grandstands
   addScenery(group, spline);
+  addRacingSightlines(group, spline);
 
   const update = (time: number, dt: number) => {
     // Scroll boost/glider chevron textures
@@ -720,4 +723,112 @@ function addScenery(group: THREE.Group, spline: TrackSpline): void {
     moon.position.set(520, 110, -260);
     group.add(moon);
   }
+}
+
+function makeChevronBoardTexture(color: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 128, 64);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(22, 6);
+  ctx.lineTo(78, 6);
+  ctx.lineTo(114, 32);
+  ctx.lineTo(78, 58);
+  ctx.lineTo(22, 58);
+  ctx.lineTo(58, 32);
+  ctx.closePath();
+  ctx.fill();
+  return new THREE.CanvasTexture(c);
+}
+
+function addRacingSightlines(group: THREE.Group, spline: TrackSpline): void {
+  const theme = spline.track.theme;
+
+  // 1. Sharp-turn directional chevron signs on outside edge for crisp racing readability
+  const chevColor = theme === 'neon' ? '#00f5ff' : theme === 'magma' ? '#ff7b00' : theme === 'rainbow' ? '#f472b6' : '#facc15';
+  const chevTex = makeChevronBoardTexture(chevColor);
+  const chevMat = new THREE.MeshBasicMaterial({ map: chevTex, side: THREE.DoubleSide });
+  const chevGeo = new THREE.PlaneGeometry(4.2, 2.1);
+
+  for (let i = 0; i < spline.sampleCount; i += 10) {
+    const sm = spline.samples[i];
+    // Never place chevrons on the start/finish grandstand straightaway
+    if (sm.s < 0.08 || sm.s > 0.92) continue;
+    if (Math.abs(sm.curvature) < 0.085) continue;
+    // Place on the outside of the corner!
+    const outsideSign = sm.curvature > 0 ? -1 : 1;
+    const pos = sm.pos.clone()
+      .addScaledVector(sm.left, outsideSign * (sm.halfWidth + 2.6))
+      .addScaledVector(sm.up, 2.6);
+    const board = new THREE.Mesh(chevGeo, chevMat);
+    board.position.copy(pos);
+    const basis = new THREE.Matrix4().makeBasis(sm.left, sm.up, sm.forward);
+    board.quaternion.setFromRotationMatrix(basis);
+    // Point arrow slightly inward toward road
+    board.rotateY(Math.PI + outsideSign * 0.25);
+    group.add(board);
+  }
+
+  // 2. Spectator Grandstands flanking the Start/Finish straight
+  const st = spline.sampleAtS(0);
+  const stBasis = new THREE.Matrix4().makeBasis(st.left, st.up, st.forward);
+  const standColor = theme === 'neon' ? '#1e1b4b' : theme === 'magma' ? '#292524' : '#334155';
+  const roofColor = spline.track.accentColor;
+  const standMat = new THREE.MeshStandardMaterial({ color: standColor, roughness: 0.72 });
+  const roofMat = new THREE.MeshStandardMaterial({
+    color: roofColor,
+    emissive: theme === 'neon' || theme === 'rainbow' ? roofColor : '#000000',
+    emissiveIntensity: theme === 'neon' || theme === 'rainbow' ? 0.45 : 0,
+    roughness: 0.35,
+  });
+
+  if (theme !== 'rainbow') {
+    for (const side of [-1, 1]) {
+      const stand = new THREE.Group();
+      stand.position.copy(st.pos).addScaledVector(st.left, side * (st.halfWidth + 11));
+      stand.quaternion.setFromRotationMatrix(stBasis);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(8, 7, 38), standMat);
+      base.position.y = 3.5;
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(11, 1.2, 42), roofMat);
+      roof.position.y = 11.5;
+      const tier = new THREE.Mesh(new THREE.BoxGeometry(6, 2.5, 36), roofMat);
+      tier.position.set(-side * 1.5, 6.2, 0);
+      stand.add(base, roof, tier);
+      group.add(stand);
+    }
+  }
+
+  // 3. Themed Overhead Arches around the circuit (landmarks & depth perception!)
+  const archPositions = [0.22, 0.50, 0.76];
+  const archColors = theme === 'rainbow'
+    ? [0x00f5ff, 0xf472b6, 0xfde047]
+    : theme === 'neon'
+      ? [0x00f5ff, 0xec4899, 0xa855f7]
+      : theme === 'magma'
+        ? [0xff5500, 0xf97316, 0xfbbf24]
+        : [0xfacc15, 0xef4444, 0x22c55e];
+
+  archPositions.forEach((sVal, idx) => {
+    const sm = spline.sampleAtS(sVal);
+    const basis = new THREE.Matrix4().makeBasis(sm.left, sm.up, sm.forward);
+    const arch = new THREE.Group();
+    arch.position.copy(sm.pos);
+    arch.quaternion.setFromRotationMatrix(basis);
+
+    const torusMat = new THREE.MeshStandardMaterial({
+      color: archColors[idx % archColors.length],
+      emissive: archColors[idx % archColors.length],
+      emissiveIntensity: theme === 'sunburst' ? 0.18 : 0.75,
+      roughness: 0.3,
+      metalness: 0.5,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(sm.halfWidth + 2.2, 0.85, 8, 32, Math.PI), torusMat);
+    ring.position.y = 0.5;
+    arch.add(ring);
+    group.add(arch);
+  });
 }

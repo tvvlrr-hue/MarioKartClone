@@ -1,10 +1,12 @@
 import { LogEntry, logger } from '../debug/Logger';
+import { bugSnap } from '../debug/BugSnap';
 
 type LogFilter = 'ALL' | 'ERROR' | 'WARN' | 'BOOT' | 'WEBGL' | 'RACE' | 'NET';
 
 export class LogDrawer {
   public readonly chip: HTMLButtonElement;
   public readonly overlay: HTMLDivElement;
+  public onOpenSandbox?: () => void;
   private listEl: HTMLDivElement;
   private statusEl: HTMLDivElement;
   private badgeEl: HTMLSpanElement;
@@ -36,6 +38,8 @@ export class LogDrawer {
           <span style="font-size:11px;color:var(--text-muted);margin-left:8px">(F9 or \` to toggle)</span>
         </div>
         <div class="log-drawer-actions">
+          <button class="btn btn-sm btn-gold" data-act="bugsnap">📸 Bug-Snap (F8)</button>
+          <button class="btn btn-sm" data-act="sandbox">🛠 Sandbox (F1)</button>
           <button class="btn btn-sm btn-cyan" data-act="copy">Copy Log</button>
           <button class="btn btn-sm" data-act="download">Download .log</button>
           <button class="btn btn-sm btn-ghost" data-act="clear">Clear</button>
@@ -54,6 +58,14 @@ export class LogDrawer {
     this.statusEl = this.overlay.querySelector('.log-status-strip')!;
     this.listEl = this.overlay.querySelector('.log-list')!;
 
+    this.overlay.querySelector('[data-act="bugsnap"]')!.addEventListener('click', () => {
+      bugSnap.captureBugSnap();
+      this.renderEntries();
+    });
+    this.overlay.querySelector('[data-act="sandbox"]')!.addEventListener('click', () => {
+      this.setOpen(false);
+      this.onOpenSandbox?.();
+    });
     this.overlay.querySelector('[data-act="copy"]')!.addEventListener('click', (e) => {
       const btn = e.currentTarget as HTMLButtonElement;
       logger.copyToClipboard(btn);

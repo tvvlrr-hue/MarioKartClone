@@ -30,6 +30,15 @@ export interface RacerState {
   gliderOpenAmt: number;
   trickTimer: number;
   onOffroad: boolean;
+  coyoteTimer: number;
+
+  // Suspension & Drift Feel
+  suspOffset: number;
+  suspVel: number;
+  driftVisualAngle: number;
+  prevSpeed: number;
+  stuckTimer: number;
+  distanceTraveled: number;
 
   // Drift
   drifting: boolean;
@@ -99,6 +108,8 @@ export interface PhysicsCallbacks {
   onRespawn?: (r: RacerState) => void;
   onStall?: (r: RacerState) => void;
   onSpark?: (r: RacerState, color: number) => void;
+  onLandingImpact?: (r: RacerState, impactSpeed: number) => void;
+  onDriftConsumed?: () => void;
 }
 
 export function createRacerState(params: {
@@ -145,6 +156,13 @@ export function createRacerState(params: {
     gliderOpenAmt: 0,
     trickTimer: 0,
     onOffroad: false,
+    coyoteTimer: 0,
+    suspOffset: 0,
+    suspVel: 0,
+    driftVisualAngle: 0,
+    prevSpeed: 0,
+    stuckTimer: 0,
+    distanceTraveled: 0,
     drifting: false,
     driftDir: 0,
     driftCharge: 0,
@@ -320,12 +338,18 @@ export function stepRacerPhysics(
     else if (r.speed < 0) r.speed = Math.min(0, r.speed + drag * dt);
   }
 
-  // Hop & Drift logic
+  // Hop & Drift logic (with 120ms coyote window for ramps/edges!)
+  if (r.grounded) r.coyoteTimer = 0.12;
+  else r.coyoteTimer = Math.max(0, r.coyoteTimer - dt);
+
   const speedRatio = Math.abs(r.speed) / Math.max(1, baseMaxSpeed);
-  if (input.driftJustPressed && r.grounded && !isSpinning) {
+  if (input.driftJustPressed && (r.grounded || r.coyoteTimer > 0) && !isSpinning) {
     r.velY = 9.5;
     r.grounded = false;
+    r.coyoteTimer = 0;
+    r.suspVel += 4.2; // spring unload pop
     cb?.onHop?.(r);
+    cb?.onDriftConsumed?.();
 
     // If riding over ramp edge, grant trick spin boost!
     if (r.lastProjection.onGliderRamp) {
@@ -386,6 +410,27 @@ export function stepRacerPhysics(
   r.visualSteer += (input.steer * 0.45 - r.visualSteer) * Math.min(1, dt * 14);
   r.wheelSpin = r.speed * dt * 2.2;
 
+  // Track distance & stuck timer (for telemetry + AI recovery)
+  const stepDist = Math.abs(r.speed) * dt;
+  r.distanceTraveled += stepDist;
+  if (!countdownActive && !r.finished && input.throttle > 0.3 && Math.abs(r.speed) < 3.5) {
+    r.stuckTimer += dt;
+  } else {
+    r.stuckTimer = 0;
+  }
+
+  // Spring-damper suspension physics (squat on accel, dive on brake, bounce on landing)
+  const accelDelta = (r.speed - r.prevSpeed) / Math.max(0.001, dt);
+  r.prevSpeed = r.speed;
+  const springK = 140;
+  const dampingC = 15;
+  r.suspVel += (-springK * r.suspOffset - dampingC * r.suspVel) * dt;
+  r.suspOffset = Math.max(-0.28, Math.min(0.28, r.suspOffset + r.suspVel * dt));
+
+  // Visual drift slip angle (kicks tail out smoothly during drifts!)
+  const targetSlip = r.drifting ? r.driftDir * (0.28 + r.driftTier * 0.04) : input.steer * 0.05 * speedRatio;
+  r.driftVisualAngle += (targetSlip - r.driftVisualAngle) * Math.min(1, dt * 11);
+
   // Move horizontally along facing vector (+Z forward)
   const fx = Math.sin(r.yaw);
   const fz = Math.cos(r.yaw);
@@ -420,9 +465,15 @@ export function stepRacerPhysics(
 
   if (proj.surface !== 'void' && r.pos.y <= roadSurfaceY + 0.15 && r.velY <= 2.0) {
     if (r.pos.y >= roadSurfaceY - 5.5) {
+      const wasAir = !r.grounded;
+      const impact = -r.velY;
       r.pos.y = roadSurfaceY;
       r.velY = 0;
       r.grounded = true;
+      if (wasAir && impact > 4.5) {
+        r.suspVel -= Math.min(7, impact * 0.32);
+        cb?.onLandingImpact?.(r, impact);
+      }
       if (r.gliding) {
         r.gliding = false;
       }
@@ -467,8 +518,9 @@ export function stepRacerPhysics(
     r.speed = 0;
   }
 
-  // Align chassis pitch & roll smoothly to track normal
-  const targetPitch = r.gliding ? -0.14 : -Math.asin(Math.max(-0.5, Math.min(0.5, proj.forward.y)));
+  // Align chassis pitch & roll smoothly to track normal + accel squat/brake dive
+  const accelPitch = Math.max(-0.08, Math.min(0.08, -accelDelta * 0.0018));
+  const targetPitch = r.gliding ? -0.14 : -Math.asin(Math.max(-0.5, Math.min(0.5, proj.forward.y))) + accelPitch;
   const targetRoll = r.gliding
     ? -input.steer * 0.34
     : (r.drifting ? r.driftDir * 0.16 : 0) + input.steer * 0.08 * speedRatio;
