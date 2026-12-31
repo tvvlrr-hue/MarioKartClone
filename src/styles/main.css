@@ -254,8 +254,10 @@ html, body, #app {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 14px;
   margin-bottom: 18px;
   padding-bottom: 12px;
+  padding-right: 205px;
   border-bottom: 1px solid var(--border);
 }
 

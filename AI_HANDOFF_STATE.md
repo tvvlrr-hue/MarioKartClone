@@ -7,11 +7,13 @@
 ## 1. PROJECT IDENTITY & STACK
 * **Game:** **SHELLSHOCK GP** — 3D Arcade Kart Racing & **TURBO STRIKE** Soccar Arena
 * **Mode:** Improve Existing Game (In-Place Upgrade — preserving all existing features)
-* **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + PeerJS WebRTC
+* **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + Cloudflare Workers + SQLite Durable Objects (`RoomDirectoryDO` + `RaceRoomDO`)
+* **Live Hosted URL:** `https://shellshock-gp.project-json.workers.dev` (Workers Static Assets + Edge WebSockets + Public Room Browser)
 * **Rendering Pipeline:** Procedural PBR (`MeshPhysicalMaterial` metallic clearcoat car paint + crisp 3D longitudinal racing stripes, biome road bump/roughness maps, tire treads, fabric micro-bump, lit skyscrapers, scrolling lava, mowed striped turf, hex-glass energy dome, hex-panel soccar ball, tiered cheering grandstands) + real-time `PMREMGenerator` procedural environment reflections (`studio`, `sunburst`, `farm`, `underwater`, `snow`, `haunted`, `neon`, `magma`, `rainbow`, `arena`).
 * **Audio Pipeline:** Zero-asset Web Audio API synthesizer (Menu + all 8 Track themes + Final Lap speed-up + Star + Turbo Strike stadium anthem + Victory + engine + SFX)
 * **Canonical Web Build:** `npm.cmd run build` → `dist/` (GitHub Pages deploy target)
-* **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`)
+* **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`, connects cross-origin to Cloudflare Edge multiplayer)
+* **Cloudflare Deploy:** `npm.cmd run deploy:cf` (`npx wrangler deploy`, configured via `wrangler.jsonc` & `worker/index.js`)
 * **Windows Launcher:** `PLAY.bat` (logs launches to `shellshock-launch.log`)
 * **Optional Leaderboard Server:** `npm.cmd run server` → `server/server.mjs`
 
@@ -33,7 +35,7 @@
   * Controllable overhead **Predator Missile**: player's car switches to autopilot while steering guides the missile from an aerial green thermal drone camera with red diamond target lock boxes, altitude readout, and `SPACE`/`W` afterburner dive (`?triggerPredator=1` & `F1` Dev Sandbox button).
 * **Preserved Starter Pack & Mode Systems:**
   * **TURBO STRIKE** Rocket League-style Soccar Arena (`1v1`, `2v2`, `3v3`, `Free Play`)
-  * PeerJS WebRTC online multiplayer rooms (`src/net/MultiplayerManager.ts`)
+  * **Cloudflare Workers + Durable Objects Online Multiplayer (`worker/index.js`, `wrangler.jsonc`, `src/net/MultiplayerManager.ts`):** Replaced `peerjs` with hibernatable SQLite DO WebSockets (`RoomDirectoryDO` + `RaceRoomDO`), Public Room Browser (`GET /api/rooms`), `?join=CODE` invite links, shared host-synced AI racers (`states` batch), Predator Blast & finish replication, and automatic host migration (10/10 live E2E tests passed).
   * Local leaderboards, Staff Ghosts & Time Trial ghost replays (`src/storage/LeaderboardStore.ts`)
   * Fixed `60Hz` physics, suspension spring-damper, drift slip angle, input buffering, haptics, hybrid BT/Utility AI
   * `F1` Dev Sandbox (with `🛰 Predator` button), `F8` Bug-Snap + 5s Flight Recorder, `F9` / `` ` `` Log Drawer, `?autostart=1` playtest flags

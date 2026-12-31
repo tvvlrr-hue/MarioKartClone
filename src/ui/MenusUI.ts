@@ -2,7 +2,7 @@ import { CCClass, CUPS, TRACKS, getCup, getTrack } from '../data/tracks';
 import { getCharacter, getKart } from '../data/roster';
 import { LeaderboardStore, formatTime } from '../storage/LeaderboardStore';
 import { ControlBindings, SettingsStore, formatKeyCode } from '../storage/SettingsStore';
-import { LobbyState } from '../net/MultiplayerManager';
+import { LobbyState, PublicRoomSummary } from '../net/MultiplayerManager';
 import { RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaMatchResult } from '../game/ArenaEngine';
 import { renderTrackPreviewCanvas } from './TrackPreview';
@@ -382,11 +382,18 @@ export function buildOnlineLobbyEl(opts: {
   status: string;
   isError: boolean;
   isHost: boolean;
+  createPublic: boolean;
+  publicRooms: PublicRoomSummary[];
+  publicRoomsLoading: boolean;
+  inviteUrl: string;
+  onToggleCreatePublic: (pub: boolean) => void;
+  onRefreshRooms: () => void;
   onHost: () => void;
   onJoin: (code: string) => void;
   onUpdateTrack: (trackId: string) => void;
   onUpdateCC: (cc: CCClass) => void;
   onToggleFillAI: (fill: boolean) => void;
+  onTogglePublic: (isPublic: boolean) => void;
   onStartRace: () => void;
   onLeave: () => void;
   onBack: () => void;
@@ -395,37 +402,81 @@ export function buildOnlineLobbyEl(opts: {
   el.className = 'screen-overlay';
 
   if (!opts.lobby) {
+    const roomsHtml = opts.publicRoomsLoading
+      ? `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">Loading live public rooms from Cloudflare Edge...</div>`
+      : opts.publicRooms.length === 0
+        ? `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">No open public rooms right now — host one and it will appear here instantly!</div>`
+        : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px">
+             ${opts.publicRooms
+               .map((r) => {
+                 const tr = getTrack(r.trackId);
+                 return `
+                   <div class="item-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px">
+                     <div>
+                       <div class="item-card-title">${r.hostName} <span style="color:var(--accent-gold);font-family:monospace">#${r.roomCode}</span></div>
+                       <div class="item-card-sub">${tr.name} · ${r.cc}cc · ${r.playerCount}/${r.maxPlayers}</div>
+                     </div>
+                     ${
+                       r.inRace
+                         ? `<span class="badge badge-hard">Racing</span>`
+                         : `<button class="btn btn-sm btn-cyan" data-join-room="${r.roomCode}">Join →</button>`
+                     }
+                   </div>`;
+               })
+               .join('')}
+           </div>`;
+
     el.innerHTML = `
       <div class="screen-header">
         <div>
           <div class="screen-title">ONLINE MULTIPLAYER</div>
-          <div style="font-size:12px;color:var(--text-muted)">Zero-setup WebRTC peer-to-peer rooms — share a 4-letter code!</div>
+          <div style="font-size:12px;color:var(--text-muted)">Cloudflare Edge WebSockets — works across all networks &amp; standalone downloads!</div>
         </div>
         <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
       </div>
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;max-width:860px;margin:24px auto;width:100%">
-        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:14px">
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;max-width:920px;margin:16px auto;width:100%">
+        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:12px">
           <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-gold)">HOST A ROOM</div>
-          <p style="font-size:13px;color:var(--text-muted)">Create an instant online race lobby and share your 4-character code with up to 7 friends.</p>
+          <p style="font-size:13px;color:var(--text-muted)">Create an instant room for up to 8 racers with automatic host migration.</p>
+          <label style="display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:#e2e8f0;cursor:pointer">
+            <input type="checkbox" data-ref="createPublic" ${opts.createPublic ? 'checked' : ''} />
+            List in Public Room Browser
+          </label>
           <button class="btn btn-primary" data-act="host">Create Online Room</button>
         </div>
 
-        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:14px">
-          <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-cyan)">JOIN A ROOM</div>
+        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:12px">
+          <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-cyan)">JOIN BY CODE</div>
           <input type="text" maxlength="6" placeholder="CODE" data-ref="code"
             style="text-align:center;font-family:var(--font-display);font-size:28px;letter-spacing:0.2em;text-transform:uppercase;padding:10px;border-radius:12px;border:2px solid var(--border);background:rgba(0,0,0,0.45);color:#fff" />
           <button class="btn btn-cyan" data-act="join">Join Room</button>
         </div>
       </div>
 
+      <div class="card" style="max-width:920px;margin:0 auto 14px;width:100%">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+          <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-cyan)">PUBLIC ROOMS</div>
+          <button class="btn btn-sm" data-act="refresh">🔄 Refresh</button>
+        </div>
+        ${roomsHtml}
+      </div>
+
       <div style="text-align:center;font-size:14px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${opts.status}</div>
     `;
 
+    el.querySelector('[data-ref="createPublic"]')?.addEventListener('change', (e) => {
+      opts.onToggleCreatePublic((e.target as HTMLInputElement).checked);
+    });
     el.querySelector('[data-act="host"]')!.addEventListener('click', opts.onHost);
-    el.querySelector('[data-act="join"]')!.addEventListener('click', () => {
-      const code = (el.querySelector('[data-ref="code"]') as HTMLInputElement).value;
-      opts.onJoin(code);
+    const codeInput = el.querySelector('[data-ref="code"]') as HTMLInputElement;
+    el.querySelector('[data-act="join"]')!.addEventListener('click', () => opts.onJoin(codeInput.value));
+    codeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') opts.onJoin(codeInput.value);
+    });
+    el.querySelector('[data-act="refresh"]')?.addEventListener('click', opts.onRefreshRooms);
+    el.querySelectorAll('[data-join-room]').forEach((btn) => {
+      btn.addEventListener('click', () => opts.onJoin((btn as HTMLElement).dataset.joinRoom!));
     });
     el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
     return el;
@@ -441,12 +492,15 @@ export function buildOnlineLobbyEl(opts: {
       <button class="btn btn-sm btn-ghost" data-act="leave">Leave Room</button>
     </div>
 
-    <div style="display:grid;grid-template-columns:300px 1fr;gap:18px">
+    <div style="display:grid;grid-template-columns:320px 1fr;gap:18px">
       <div class="card" style="display:flex;flex-direction:column;gap:12px">
-        <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted);text-align:center">Room Code</div>
+        <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted);text-align:center">Online Edge Server · Room Code</div>
         <div class="room-code-box">${l.roomCode}</div>
-        <button class="btn btn-sm" data-act="copy">📋 Copy Code</button>
-        <div class="field-row" style="margin-top:8px">
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-sm" style="flex:1" data-act="copy">📋 Copy Code</button>
+          <button class="btn btn-sm btn-cyan" style="flex:1" data-act="copy-link">🔗 Copy Link</button>
+        </div>
+        <div class="field-row" style="margin-top:6px">
           <label>Track</label>
           <select data-ref="track" ${opts.isHost ? '' : 'disabled'}>
             ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === l.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}
@@ -461,6 +515,10 @@ export function buildOnlineLobbyEl(opts: {
         <div class="field-row">
           <label>Fill Empty Slots with AI</label>
           <input type="checkbox" data-ref="ai" ${l.fillAI ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
+        </div>
+        <div class="field-row">
+          <label>List in Public Browser</label>
+          <input type="checkbox" data-ref="pub" ${l.isPublic ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
         </div>
         ${
           opts.isHost
@@ -489,12 +547,22 @@ export function buildOnlineLobbyEl(opts: {
     </div>
   `;
 
-  el.querySelector('[data-act="copy"]')?.addEventListener('click', () => {
+  el.querySelector('[data-act="copy"]')?.addEventListener('click', (e) => {
     navigator.clipboard?.writeText(l.roomCode).catch(() => {});
+    const b = e.currentTarget as HTMLButtonElement;
+    b.textContent = '✓ Copied!';
+    setTimeout(() => (b.textContent = '📋 Copy Code'), 1400);
+  });
+  el.querySelector('[data-act="copy-link"]')?.addEventListener('click', (e) => {
+    navigator.clipboard?.writeText(opts.inviteUrl).catch(() => {});
+    const b = e.currentTarget as HTMLButtonElement;
+    b.textContent = '✓ Link Copied!';
+    setTimeout(() => (b.textContent = '🔗 Copy Link'), 1400);
   });
   el.querySelector('[data-ref="track"]')?.addEventListener('change', (e) => opts.onUpdateTrack((e.target as HTMLSelectElement).value));
   el.querySelector('[data-ref="cc"]')?.addEventListener('change', (e) => opts.onUpdateCC(Number((e.target as HTMLSelectElement).value) as CCClass));
   el.querySelector('[data-ref="ai"]')?.addEventListener('change', (e) => opts.onToggleFillAI((e.target as HTMLInputElement).checked));
+  el.querySelector('[data-ref="pub"]')?.addEventListener('change', (e) => opts.onTogglePublic((e.target as HTMLInputElement).checked));
   el.querySelector('[data-act="start"]')?.addEventListener('click', opts.onStartRace);
   el.querySelector('[data-act="leave"]')?.addEventListener('click', opts.onLeave);
 
@@ -522,7 +590,7 @@ export function buildResultsEl(opts: {
         </div>
       </div>
       <div style="display:flex;gap:10px">
-        ${opts.gpHasNext ? `<button class="btn btn-primary" data-act="next">Next GP Track →</button>` : `<button class="btn btn-cyan" data-act="retry">Race Again</button>`}
+        ${opts.gpHasNext ? `<button class="btn btn-primary" data-act="next">Next GP Track →</button>` : `<button class="btn btn-cyan" data-act="retry">${opts.summary.mode === 'ONLINE' ? 'Return to Lobby' : 'Race Again'}</button>`}
         <button class="btn" data-act="menu">Main Menu</button>
       </div>
     </div>

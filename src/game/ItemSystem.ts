@@ -37,7 +37,7 @@ export interface ItemCallbacks {
 }
 
 export interface ItemNetworkAction {
-  kind: 'use' | 'hit';
+  kind: 'use' | 'hit' | 'predator_blast';
   itemId?: ItemId;
   casterId: string;
   targetId?: string;
@@ -150,6 +150,7 @@ export class ItemSystem {
   private particles: ParticleSystem;
   private cb: ItemCallbacks;
   private lastTickAt = 0;
+  public broadcastAI = false;
 
   constructor(spline: TrackSpline, particles: ParticleSystem, cb: ItemCallbacks) {
     this.spline = spline;
@@ -238,7 +239,7 @@ export class ItemSystem {
     const fwdZ = Math.cos(r.yaw);
     const dir = lookBack ? -1 : 1;
 
-    if (r.isLocal && !fromNetwork) {
+    if ((r.isLocal || (r.isAI && this.broadcastAI)) && !fromNetwork) {
       this.cb.onRemoteItemAction?.({
         kind: 'use',
         itemId: item,
@@ -288,6 +289,10 @@ export class ItemSystem {
         break;
 
       case 'predator':
+        if (fromNetwork) {
+          // Real detonation will arrive via 'predator_blast' from the caster
+          break;
+        }
         if (r.isLocal) {
           this.cb.onLaunchPredator?.(r);
         } else {
@@ -295,7 +300,17 @@ export class ItemSystem {
           const leader = racers.find((o) => o.rank === 1 && o.id !== r.id);
           if (leader) {
             setTimeout(() => {
-              this.explode(leader.pos.clone(), 16, racers, 'predator');
+              const blastPos = leader.pos.clone();
+              this.explode(blastPos, 16, racers, 'predator');
+              if (this.broadcastAI) {
+                this.cb.onRemoteItemAction?.({
+                  kind: 'predator_blast',
+                  casterId: r.id,
+                  x: blastPos.x,
+                  y: blastPos.y,
+                  z: blastPos.z,
+                });
+              }
             }, 900);
           }
         }

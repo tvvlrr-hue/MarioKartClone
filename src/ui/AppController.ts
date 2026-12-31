@@ -2,13 +2,13 @@ import { AudioEngine } from '../audio/AudioEngine';
 import { logger } from '../debug/Logger';
 import { bugSnap } from '../debug/BugSnap';
 import { CCClass, CUPS, TRACKS, getCup } from '../data/tracks';
-import { getCharacter, getKart } from '../data/roster';
+import { buildAIRivalLoadouts, getCharacter, getKart } from '../data/roster';
 import { SettingsStore } from '../storage/SettingsStore';
 import { LeaderboardStore } from '../storage/LeaderboardStore';
 import { ShowroomScene } from '../rendering/ShowroomScene';
 import { RaceEngine, RaceMode, RaceParticipant, RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaEngine, ArenaMatchResult } from '../game/ArenaEngine';
-import { LobbyState, MultiplayerManager } from '../net/MultiplayerManager';
+import { AIRacerSlot, LobbyState, MultiplayerManager, PublicRoomSummary } from '../net/MultiplayerManager';
 import { GarageUI } from './GarageUI';
 import { HUD } from './HUD';
 import { ArenaHUD } from './ArenaHUD';
@@ -62,8 +62,11 @@ export class AppController {
   private gpIndex = 0;
   private gpPoints = new Map<string, { name: string; points: number; isLocal: boolean }>();
   private lastResults: RaceResultSummary | null = null;
-  private onlineStatus = 'Create a room or enter a friend’s code to race online!';
+  private onlineStatus = 'Host a public/private room, join by code, or pick a live room below!';
   private onlineError = false;
+  private publicRooms: PublicRoomSummary[] = [];
+  private publicRoomsLoading = false;
+  private createPublicRoom = true;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -123,7 +126,13 @@ export class AppController {
       },
       onRaceStart: (lobby) => this.startOnlineRace(lobby),
       onRemoteState: (st) => this.raceEngine?.applyRemoteState(st),
+      onRemoteStates: (list) => this.raceEngine?.applyRemoteStates(list),
       onRemoteItem: (a) => this.raceEngine?.applyRemoteItemAction(a),
+      onRemoteFinish: (id, timeMs, bestLapMs) => this.raceEngine?.applyRemoteFinish(id, timeMs, bestLapMs),
+      onRemotePlayerLeft: (id, newHostId) => this.raceEngine?.handleRemotePlayerLeft(id, newHostId),
+      onHostChanged: () => {
+        if (this.screen === 'online') this.renderScreen();
+      },
       onReturnToLobby: () => {
         this.teardownRace();
         this.showScreen('online');
@@ -168,6 +177,13 @@ export class AppController {
         logger.info('PLAYTEST', `Autostart -> track=${trackId} cc=${cc} mode=${mode} bot=${botMode} skipCountdown=${skipCountdown} predator=${triggerPredator}`);
         this.startRace(trackId, cc, mode, undefined, { botMode, skipCountdown, triggerPredator });
       }
+    } else if (params.get('join')) {
+      const code = params.get('join')!.trim().toUpperCase();
+      this.ensureShowroom();
+      this.showScreen('online');
+      const s = this.settings.get();
+      logger.info('NET', `Auto-joining room from invite link: ${code}`);
+      this.mp.joinRoom(code, s.playerName, s.lastLoadout);
     } else {
       this.ensureShowroom();
       this.showScreen('menu');
@@ -234,8 +250,20 @@ export class AppController {
       this.showroom?.setOffsetMode(name === 'garage' ? 'garage' : 'menu');
       if (name !== 'results' && name !== 'arenaResults') this.audio.playMusic('menu');
     }
+    if (name === 'online' && !this.mp.lobby) {
+      this.refreshPublicRooms();
+    }
     this.updateMusicChip();
     this.renderScreen();
+  }
+
+  private async refreshPublicRooms(): Promise<void> {
+    this.publicRoomsLoading = true;
+    if (this.screen === 'online' && !this.mp.lobby) this.renderScreen();
+    const rooms = await this.mp.fetchPublicRooms();
+    this.publicRooms = rooms;
+    this.publicRoomsLoading = false;
+    if (this.screen === 'online' && !this.mp.lobby) this.renderScreen();
   }
 
   private renderScreen(): void {
@@ -375,9 +403,20 @@ export class AppController {
         status: this.onlineStatus,
         isError: this.onlineError,
         isHost: this.mp.isHost,
+        createPublic: this.createPublicRoom,
+        publicRooms: this.publicRooms,
+        publicRoomsLoading: this.publicRoomsLoading,
+        inviteUrl: this.mp.getInviteUrl(),
+        onToggleCreatePublic: (pub) => {
+          this.createPublicRoom = pub;
+        },
+        onRefreshRooms: () => {
+          this.audio.playUI('click');
+          this.refreshPublicRooms();
+        },
         onHost: () => {
           this.audio.playUI('select');
-          this.mp.hostRoom(s.playerName, s.lastLoadout, this.selectedTrackId, this.selectedCC);
+          this.mp.hostRoom(s.playerName, s.lastLoadout, this.selectedTrackId, this.selectedCC, this.createPublicRoom);
         },
         onJoin: (code) => {
           this.audio.playUI('select');
@@ -386,9 +425,24 @@ export class AppController {
         onUpdateTrack: (tid) => this.mp.updateLobbySettings({ trackId: tid }),
         onUpdateCC: (cc) => this.mp.updateLobbySettings({ cc }),
         onToggleFillAI: (fillAI) => this.mp.updateLobbySettings({ fillAI }),
-        onStartRace: () => this.mp.startRace(),
+        onTogglePublic: (isPublic) => this.mp.updateLobbySettings({ isPublic }),
+        onStartRace: () => {
+          if (!this.mp.lobby) return;
+          let aiRacers: AIRacerSlot[] = [];
+          if (this.mp.lobby.fillAI && this.mp.lobby.players.length < 8) {
+            const count = 8 - this.mp.lobby.players.length;
+            const loadouts = buildAIRivalLoadouts(s.lastLoadout, count);
+            aiRacers = loadouts.map((ld, i) => ({
+              id: `ai_${i}`,
+              name: getCharacter(ld.characterId).name,
+              loadout: ld,
+            }));
+          }
+          this.mp.startRace(aiRacers);
+        },
         onLeave: () => {
           this.mp.disconnect();
+          this.refreshPublicRooms();
           this.renderScreen();
         },
         onBack: () => {
@@ -577,12 +631,15 @@ export class AppController {
         localLoadout: s.lastLoadout,
         localName: s.playerName,
         participants,
+        isNetHost: mode === 'ONLINE' ? this.mp.isHost : false,
         botMode: opts?.botMode,
         skipCountdown: opts?.skipCountdown,
         triggerPredator: opts?.triggerPredator,
         onHUDUpdate: (hudState) => this.hud?.update(hudState),
         onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
+        onSendNetStates: mode === 'ONLINE' ? (list) => this.mp.sendRaceStates(list) : undefined,
         onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,
+        onSendNetFinish: mode === 'ONLINE' ? (t, b) => this.mp.sendFinish(t, b) : undefined,
         onFatalError: (msg) => this.showRaceError(msg),
         onFinishRace: (summary) => {
           this.lastResults = summary;
@@ -606,7 +663,7 @@ export class AppController {
   }
 
   private startOnlineRace(lobby: LobbyState): void {
-    const participants: RaceParticipant[] = lobby.players.map((p) => ({
+    const humanParticipants: RaceParticipant[] = lobby.players.map((p) => ({
       id: p.id,
       name: p.name,
       isLocal: p.id === this.mp.localId,
@@ -614,9 +671,17 @@ export class AppController {
       isRemote: p.id !== this.mp.localId,
       loadout: p.loadout,
     }));
+    const aiParticipants: RaceParticipant[] = (lobby.aiRacers ?? []).map((ai) => ({
+      id: ai.id,
+      name: ai.name,
+      isLocal: false,
+      isAI: this.mp.isHost,
+      isRemote: !this.mp.isHost,
+      loadout: ai.loadout,
+    }));
     this.selectedTrackId = lobby.trackId;
     this.selectedCC = lobby.cc;
     this.pendingMode = 'ONLINE';
-    this.startRace(lobby.trackId, lobby.cc, 'ONLINE', participants);
+    this.startRace(lobby.trackId, lobby.cc, 'ONLINE', [...humanParticipants, ...aiParticipants]);
   }
 }

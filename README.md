@@ -1,11 +1,11 @@
 # SHELLSHOCK GP
 
-**A polished 3D arcade combat kart racer & soccar arena built with TypeScript, Three.js, Web Audio synthesis, and zero-config WebRTC online multiplayer.**
+**A polished 3D arcade combat kart racer & soccar arena built with TypeScript, Three.js, Web Audio synthesis, and Cloudflare Workers + Durable Objects online multiplayer.**
 
 ## Play Instantly
 
-- **Play Online (GitHub Pages):** Enable Pages in repository settings (Settings → Pages → Source: GitHub Actions) to play directly at `https://tvvlrr-hue.github.io/MarioKartClone/`
-- **1-Click Download (Single File!):** Download [`release/ShellshockGP.html`](release/ShellshockGP.html) and open it directly in any modern browser (Chrome, Edge, Firefox, Safari) — no install required!
+- **Play Live Online (Cloudflare Edge):** [https://shellshock-gp.project-json.workers.dev](https://shellshock-gp.project-json.workers.dev)
+- **GitHub Release Download (`v2.0.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online multiplayer built in!
 - **Windows Quick Launch:** Double-click [`PLAY.bat`](PLAY.bat).
 
 ---
@@ -30,8 +30,11 @@
 - **⚽ TURBO STRIKE (Rocket League-Style Soccar Arena):**
   - Play **1v1 Duel**, **2v2 Doubles**, **3v3 Chaos**, or **Free Play Training** with your custom Garage ride!
   - Full stadium with mowed striped turf, translucent hex-glass dome & ceiling, recessed Blue/Orange goals, floodlight towers, boost orbs/pads, Jump/Double-Jump/Dodge-Flips, Rocket Boost & Aerial Flight, Ball Cam (`C` / `Tab`), Golden Goal Overtime, and smart AI.
-- **Online Multiplayer, Leaderboards & Ghosts:**
-  - Zero-setup **PeerJS WebRTC** room codes for up to 8 friends.
+- **Online Multiplayer (Cloudflare Workers + Durable Objects):**
+  - Powered by **Cloudflare Edge WebSockets** (`worker/index.js` — `RoomDirectoryDO` + `RaceRoomDO` with SQLite storage & WebSocket Hibernation) at `https://shellshock-gp.project-json.workers.dev`.
+  - Works seamlessly across NATs/firewalls AND from the downloaded single-file `ShellshockGP.html`!
+  - Includes **Public Room Browser**, 4-character room codes, 1-click **Invite Links (`?join=CODE`)**, shared host-synced AI racers, Predator Blast & item replication, finish time sync, and **automatic host migration** if the host disconnects.
+- **Leaderboards & Ghosts:**
   - Local leaderboards per track & CC class (`50cc / 100cc / 150cc / 200cc`), seeded Staff Ghosts, and Time Trial Ghost playback/recording.
 - **Procedural PBR Materials & Real-Time Reflections:**
   - Metallic clearcoat car paint (`MeshPhysicalMaterial`) with crisp 3D racing stripes, `PMREMGenerator` environment reflections, multi-spoke rims + red brake calipers, tire treads, fabric micro-bump suits, and biome-specific road bump/roughness maps.
@@ -61,6 +64,7 @@ npm install
 npm run dev              # Start local Vite dev server
 npm run build            # Type-check & build web app into dist/
 npm run build:standalone # Build single-file release/ShellshockGP.html
+npm run deploy:cf        # Deploy Worker + Durable Objects + dist/ to Cloudflare
 npm run server           # Optional zero-dependency global leaderboard server
 ```
 

@@ -1,4 +1,3 @@
-import Peer, { DataConnection } from 'peerjs';
 import { CCClass } from '../data/tracks';
 import { Loadout } from '../data/roster';
 import { NetRacerState } from '../game/RaceEngine';
@@ -12,34 +11,82 @@ export interface LobbyPlayer {
   ready: boolean;
 }
 
+export interface AIRacerSlot {
+  id: string;
+  name: string;
+  loadout: Loadout;
+}
+
+export interface PublicRoomSummary {
+  roomCode: string;
+  hostName: string;
+  trackId: string;
+  cc: CCClass;
+  playerCount: number;
+  maxPlayers: number;
+  inRace: boolean;
+}
+
 export interface LobbyState {
   roomCode: string;
   trackId: string;
   cc: CCClass;
   fillAI: boolean;
+  isPublic: boolean;
   players: LobbyPlayer[];
+  aiRacers?: AIRacerSlot[];
   inRace: boolean;
 }
 
-type NetPacket =
-  | { type: 'hello'; player: LobbyPlayer }
+type ServerPacket =
+  | { type: 'welcome'; playerId: string; roomCode: string }
   | { type: 'lobby'; state: LobbyState }
-  | { type: 'ready'; id: string; ready: boolean; loadout: Loadout; name: string }
-  | { type: 'start'; state: LobbyState }
+  | { type: 'start'; state: LobbyState; startedAt?: number }
   | { type: 'state'; data: NetRacerState }
+  | { type: 'states'; list: NetRacerState[] }
   | { type: 'item'; data: ItemNetworkAction }
-  | { type: 'rematch' };
+  | { type: 'finish'; id: string; timeMs: number; bestLapMs: number }
+  | { type: 'player_left'; id: string; newHostId?: string }
+  | { type: 'rematch'; state?: LobbyState }
+  | { type: 'error'; message: string };
 
 export interface MultiplayerCallbacks {
   onLobbyChange?: (state: LobbyState | null) => void;
   onStatus?: (status: string, isError?: boolean) => void;
   onRaceStart?: (state: LobbyState) => void;
   onRemoteState?: (data: NetRacerState) => void;
+  onRemoteStates?: (list: NetRacerState[]) => void;
   onRemoteItem?: (data: ItemNetworkAction) => void;
+  onRemoteFinish?: (id: string, timeMs: number, bestLapMs: number) => void;
+  onRemotePlayerLeft?: (id: string, newHostId?: string) => void;
+  onHostChanged?: (isHost: boolean) => void;
   onReturnToLobby?: () => void;
 }
 
-const ROOM_PREFIX = 'shellshockgp-room-';
+export const DEFAULT_CLOUDFLARE_ORIGIN = 'https://shellshock-gp.project-json.workers.dev';
+
+export function resolveMultiplayerOrigin(): string {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const override = params.get('mpServer')?.trim();
+    if (override) {
+      return override.replace(/\/+$/, '');
+    }
+    if (
+      window.location.protocol === 'https:' &&
+      window.location.hostname.endsWith('.workers.dev')
+    ) {
+      return window.location.origin;
+    }
+  } catch {}
+  return DEFAULT_CLOUDFLARE_ORIGIN;
+}
+
+function toWebSocketOrigin(httpOrigin: string): string {
+  if (httpOrigin.startsWith('https://')) return 'wss://' + httpOrigin.slice('https://'.length);
+  if (httpOrigin.startsWith('http://')) return 'ws://' + httpOrigin.slice('http://'.length);
+  return httpOrigin;
+}
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -49,11 +96,14 @@ function generateRoomCode(): string {
 }
 
 export class MultiplayerManager {
-  private peer: Peer | null = null;
-  private hostConn: DataConnection | null = null;
-  private clientConns = new Map<string, DataConnection>();
+  private ws: WebSocket | null = null;
+  private keepaliveTimer: number | null = null;
+  private connectTimer: number | null = null;
+  private manualDisconnect = false;
+  private receivedError = false;
   private cb: MultiplayerCallbacks;
 
+  public readonly serverOrigin: string;
   public isHost = false;
   public localId = '';
   public lobby: LobbyState | null = null;
@@ -61,236 +111,282 @@ export class MultiplayerManager {
 
   constructor(cb: MultiplayerCallbacks) {
     this.cb = cb;
+    this.serverOrigin = resolveMultiplayerOrigin();
   }
 
-  public hostRoom(name: string, loadout: Loadout, trackId = 'sunburst', cc: CCClass = 150): void {
-    this.disconnect();
-    const code = generateRoomCode();
-    const peerId = ROOM_PREFIX + code;
-    this.isHost = true;
-    this.cb.onStatus?.(`Creating room ${code}...`);
-
+  public async fetchPublicRooms(): Promise<PublicRoomSummary[]> {
     try {
-      this.peer = new Peer(peerId, { debug: 0 });
-    } catch (err) {
-      this.cb.onStatus?.(`Could not initialize WebRTC: ${String(err)}`, true);
-      return;
+      const res = await fetch(`${this.serverOrigin}/api/rooms`, {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { ok?: boolean; rooms?: PublicRoomSummary[] };
+      return Array.isArray(data?.rooms) ? data.rooms : [];
+    } catch {
+      return [];
     }
-
-    this.peer.on('open', (id) => {
-      this.localId = id;
-      this.connected = true;
-      this.lobby = {
-        roomCode: code,
-        trackId,
-        cc,
-        fillAI: true,
-        inRace: false,
-        players: [{ id, name, loadout, isHost: true, ready: true }],
-      };
-      this.cb.onStatus?.(`Room ${code} ready! Share the code with friends.`);
-      this.cb.onLobbyChange?.(this.lobby);
-    });
-
-    this.peer.on('connection', (conn) => {
-      this.handleIncomingClient(conn);
-    });
-
-    this.peer.on('error', (err) => {
-      this.cb.onStatus?.(`Connection error: ${err.message || err.type}`, true);
-    });
   }
 
-  private handleIncomingClient(conn: DataConnection): void {
-    conn.on('open', () => {
-      this.clientConns.set(conn.peer, conn);
-    });
+  public getInviteUrl(): string {
+    if (!this.lobby) return this.serverOrigin;
+    return `${this.serverOrigin}/?join=${encodeURIComponent(this.lobby.roomCode)}`;
+  }
 
-    conn.on('data', (raw) => {
-      const pkt = raw as NetPacket;
-      if (!pkt || !this.lobby) return;
-
-      if (pkt.type === 'hello') {
-        const exists = this.lobby.players.find((p) => p.id === pkt.player.id);
-        if (!exists && this.lobby.players.length < 8) {
-          this.lobby.players.push({ ...pkt.player, isHost: false });
-        }
-        this.broadcast({ type: 'lobby', state: this.lobby });
-        this.cb.onLobbyChange?.(this.lobby);
-      } else if (pkt.type === 'ready') {
-        const p = this.lobby.players.find((x) => x.id === pkt.id);
-        if (p) {
-          p.ready = pkt.ready;
-          p.loadout = pkt.loadout;
-          p.name = pkt.name;
-          this.broadcast({ type: 'lobby', state: this.lobby });
-          this.cb.onLobbyChange?.(this.lobby);
-        }
-      } else if (pkt.type === 'state') {
-        this.cb.onRemoteState?.(pkt.data);
-        // Relay to other clients
-        for (const [peerId, c] of this.clientConns) {
-          if (peerId !== conn.peer && c.open) c.send(pkt);
-        }
-      } else if (pkt.type === 'item') {
-        this.cb.onRemoteItem?.(pkt.data);
-        for (const [peerId, c] of this.clientConns) {
-          if (peerId !== conn.peer && c.open) c.send(pkt);
-        }
-      }
-    });
-
-    conn.on('close', () => {
-      this.clientConns.delete(conn.peer);
-      if (this.lobby) {
-        this.lobby.players = this.lobby.players.filter((p) => p.id !== conn.peer);
-        this.broadcast({ type: 'lobby', state: this.lobby });
-        this.cb.onLobbyChange?.(this.lobby);
-      }
+  public hostRoom(
+    name: string,
+    loadout: Loadout,
+    trackId = 'sunburst',
+    cc: CCClass = 150,
+    isPublic = true
+  ): void {
+    const code = generateRoomCode();
+    this.connectRoom(code, {
+      create: true,
+      name,
+      loadout,
+      trackId,
+      cc,
+      fillAI: true,
+      isPublic,
     });
   }
 
   public joinRoom(roomCodeInput: string, name: string, loadout: Loadout): void {
-    this.disconnect();
     const code = roomCodeInput.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (code.length < 4) {
+    if (code.length < 4 || code.length > 6) {
       this.cb.onStatus?.('Please enter a valid 4-character room code.', true);
       return;
     }
-
-    this.isHost = false;
-    this.cb.onStatus?.(`Connecting to room ${code}...`);
-
-    try {
-      this.peer = new Peer({ debug: 0 });
-    } catch (err) {
-      this.cb.onStatus?.(`Could not initialize WebRTC: ${String(err)}`, true);
-      return;
-    }
-
-    this.peer.on('open', (myId) => {
-      this.localId = myId;
-      const conn = this.peer!.connect(ROOM_PREFIX + code, { reliable: true });
-      this.hostConn = conn;
-
-      conn.on('open', () => {
-        this.connected = true;
-        this.cb.onStatus?.(`Connected to room ${code}!`);
-        conn.send({
-          type: 'hello',
-          player: { id: myId, name, loadout, isHost: false, ready: true },
-        } satisfies NetPacket);
-      });
-
-      conn.on('data', (raw) => {
-        const pkt = raw as NetPacket;
-        if (!pkt) return;
-        if (pkt.type === 'lobby') {
-          this.lobby = pkt.state;
-          this.cb.onLobbyChange?.(this.lobby);
-        } else if (pkt.type === 'start') {
-          this.lobby = pkt.state;
-          this.cb.onRaceStart?.(pkt.state);
-        } else if (pkt.type === 'state') {
-          this.cb.onRemoteState?.(pkt.data);
-        } else if (pkt.type === 'item') {
-          this.cb.onRemoteItem?.(pkt.data);
-        } else if (pkt.type === 'rematch') {
-          this.cb.onReturnToLobby?.();
-        }
-      });
-
-      conn.on('close', () => {
-        this.connected = false;
-        this.cb.onStatus?.('Disconnected from host.', true);
-      });
-    });
-
-    this.peer.on('error', (err) => {
-      this.cb.onStatus?.(`Could not join ${code}: ${err.message || err.type}`, true);
+    this.connectRoom(code, {
+      create: false,
+      name,
+      loadout,
     });
   }
 
-  public updateLobbySettings(patch: Partial<Pick<LobbyState, 'trackId' | 'cc' | 'fillAI'>>): void {
+  private connectRoom(
+    code: string,
+    joinPayload: {
+      create: boolean;
+      name: string;
+      loadout: Loadout;
+      trackId?: string;
+      cc?: CCClass;
+      fillAI?: boolean;
+      isPublic?: boolean;
+    }
+  ): void {
+    this.disconnect();
+    this.manualDisconnect = false;
+    this.receivedError = false;
+    this.isHost = joinPayload.create;
+    this.cb.onStatus?.(joinPayload.create ? `Creating room ${code} on Cloudflare Edge...` : `Joining room ${code}...`);
+
+    const wsUrl = `${toWebSocketOrigin(this.serverOrigin)}/ws/room/${encodeURIComponent(code)}`;
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      this.cb.onStatus?.(`Could not open multiplayer connection: ${String(err)}`, true);
+      return;
+    }
+    this.ws = ws;
+
+    this.connectTimer = window.setTimeout(() => {
+      if (!this.connected && this.ws === ws) {
+        this.receivedError = true;
+        this.cb.onStatus?.(`Timed out connecting to room ${code}. Check internet connection.`, true);
+        try {
+          ws.close();
+        } catch {}
+      }
+    }, 8000);
+
+    ws.addEventListener('message', (ev) => {
+      if (this.ws !== ws) return;
+      const raw = typeof ev.data === 'string' ? ev.data : '';
+      if (!raw || raw === 'PONG') return;
+
+      let pkt: ServerPacket;
+      try {
+        pkt = JSON.parse(raw) as ServerPacket;
+      } catch {
+        return;
+      }
+      if (!pkt || typeof pkt !== 'object') return;
+
+      if (pkt.type === 'welcome') {
+        this.localId = pkt.playerId;
+        this.sendRaw({
+          type: 'join',
+          ...joinPayload,
+        });
+      } else if (pkt.type === 'lobby') {
+        const wasConnected = this.connected;
+        this.clearConnectTimer();
+        this.connected = true;
+        this.applyLobbyState(pkt.state);
+        if (!wasConnected) {
+          this.startKeepalive();
+          this.cb.onStatus?.(
+            this.isHost
+              ? `Room ${pkt.state.roomCode} live! Share the code or invite link.`
+              : `Connected to room ${pkt.state.roomCode}!`
+          );
+        }
+        this.cb.onLobbyChange?.(this.lobby);
+      } else if (pkt.type === 'start') {
+        this.applyLobbyState(pkt.state);
+        this.cb.onRaceStart?.(pkt.state);
+      } else if (pkt.type === 'state') {
+        this.cb.onRemoteState?.(pkt.data);
+      } else if (pkt.type === 'states') {
+        this.cb.onRemoteStates?.(pkt.list);
+      } else if (pkt.type === 'item') {
+        this.cb.onRemoteItem?.(pkt.data);
+      } else if (pkt.type === 'finish') {
+        this.cb.onRemoteFinish?.(pkt.id, pkt.timeMs, pkt.bestLapMs);
+      } else if (pkt.type === 'player_left') {
+        this.cb.onRemotePlayerLeft?.(pkt.id, pkt.newHostId);
+      } else if (pkt.type === 'rematch') {
+        if (pkt.state) this.applyLobbyState(pkt.state);
+        this.cb.onReturnToLobby?.();
+      } else if (pkt.type === 'error') {
+        this.receivedError = true;
+        this.clearConnectTimer();
+        this.cb.onStatus?.(pkt.message || 'Room error.', true);
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      if (this.ws !== ws) return;
+      this.receivedError = true;
+      this.clearConnectTimer();
+      this.cb.onStatus?.(`Could not reach Cloudflare multiplayer server (${this.serverOrigin}).`, true);
+    });
+
+    ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
+      this.clearTimers();
+      const wasConnected = this.connected;
+      this.connected = false;
+      this.ws = null;
+      this.lobby = null;
+      this.isHost = false;
+      if (!this.manualDisconnect && !this.receivedError && wasConnected) {
+        this.cb.onStatus?.('Disconnected from multiplayer room.', true);
+      }
+      if (!this.manualDisconnect) {
+        this.cb.onLobbyChange?.(null);
+      }
+    });
+  }
+
+  private applyLobbyState(next: LobbyState): void {
+    this.lobby = next;
+    const me = next.players.find((p) => p.id === this.localId);
+    const nextHost = Boolean(me?.isHost);
+    const changed = nextHost !== this.isHost;
+    this.isHost = nextHost;
+    if (changed) {
+      this.cb.onHostChanged?.(nextHost);
+      if (nextHost && this.connected) {
+        this.cb.onStatus?.(`You are now the host of room ${next.roomCode}!`);
+      }
+    }
+  }
+
+  private startKeepalive(): void {
+    if (this.keepaliveTimer !== null) window.clearInterval(this.keepaliveTimer);
+    this.keepaliveTimer = window.setInterval(() => {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send('PING');
+        } catch {}
+      }
+    }, 20_000);
+  }
+
+  private clearConnectTimer(): void {
+    if (this.connectTimer !== null) {
+      window.clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
+  private clearTimers(): void {
+    this.clearConnectTimer();
+    if (this.keepaliveTimer !== null) {
+      window.clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
+
+  private sendRaw(payload: unknown): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch {}
+    }
+  }
+
+  public updateLobbySettings(
+    patch: Partial<Pick<LobbyState, 'trackId' | 'cc' | 'fillAI' | 'isPublic'>>
+  ): void {
     if (!this.isHost || !this.lobby) return;
-    this.lobby = { ...this.lobby, ...patch };
-    this.broadcast({ type: 'lobby', state: this.lobby });
-    this.cb.onLobbyChange?.(this.lobby);
+    this.sendRaw({ type: 'settings', ...patch });
   }
 
   public updateLocalPlayer(name: string, loadout: Loadout, ready = true): void {
     if (!this.lobby) return;
-    if (this.isHost) {
-      const p = this.lobby.players.find((x) => x.id === this.localId);
-      if (p) {
-        p.name = name;
-        p.loadout = loadout;
-        p.ready = ready;
-        this.broadcast({ type: 'lobby', state: this.lobby });
-        this.cb.onLobbyChange?.(this.lobby);
-      }
-    } else if (this.hostConn?.open) {
-      this.hostConn.send({ type: 'ready', id: this.localId, ready, loadout, name } satisfies NetPacket);
-    }
+    this.sendRaw({ type: 'player_update', name, loadout, ready });
   }
 
-  public startRace(): void {
+  public startRace(aiRacers: AIRacerSlot[] = []): void {
     if (!this.isHost || !this.lobby) return;
-    this.lobby.inRace = true;
-    this.broadcast({ type: 'start', state: this.lobby });
-    this.cb.onRaceStart?.(this.lobby);
+    this.sendRaw({ type: 'start', aiRacers });
   }
 
   public sendRaceState(data: NetRacerState): void {
-    const pkt: NetPacket = { type: 'state', data };
-    if (this.isHost) {
-      this.broadcast(pkt);
-    } else if (this.hostConn?.open) {
-      this.hostConn.send(pkt);
-    }
+    this.sendRaw({ type: 'state', data });
+  }
+
+  public sendRaceStates(list: NetRacerState[]): void {
+    if (list.length === 0) return;
+    this.sendRaw({ type: 'states', list });
   }
 
   public sendItemAction(data: ItemNetworkAction): void {
-    const pkt: NetPacket = { type: 'item', data };
-    if (this.isHost) {
-      this.broadcast(pkt);
-    } else if (this.hostConn?.open) {
-      this.hostConn.send(pkt);
-    }
+    this.sendRaw({ type: 'item', data });
+  }
+
+  public sendFinish(timeMs: number, bestLapMs: number): void {
+    if (!this.localId) return;
+    this.sendRaw({ type: 'finish', id: this.localId, timeMs, bestLapMs });
   }
 
   public returnToLobby(): void {
     if (this.isHost && this.lobby) {
-      this.lobby.inRace = false;
-      this.broadcast({ type: 'rematch' });
-      this.broadcast({ type: 'lobby', state: this.lobby });
-    }
-    this.cb.onReturnToLobby?.();
-  }
-
-  private broadcast(pkt: NetPacket): void {
-    for (const conn of this.clientConns.values()) {
-      if (conn.open) conn.send(pkt);
+      this.sendRaw({ type: 'rematch' });
+    } else {
+      this.cb.onReturnToLobby?.();
     }
   }
 
   public disconnect(): void {
+    this.manualDisconnect = true;
+    this.clearTimers();
     this.connected = false;
     this.lobby = null;
-    try {
-      this.hostConn?.close();
-    } catch {}
-    for (const c of this.clientConns.values()) {
+    this.isHost = false;
+    const oldWs = this.ws;
+    this.ws = null;
+    if (oldWs) {
       try {
-        c.close();
+        oldWs.close();
       } catch {}
     }
-    this.clientConns.clear();
-    this.hostConn = null;
-    try {
-      this.peer?.destroy();
-    } catch {}
-    this.peer = null;
     this.cb.onLobbyChange?.(null);
   }
 }

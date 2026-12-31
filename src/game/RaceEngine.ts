@@ -43,11 +43,14 @@ export interface RaceConfig {
   localLoadout: Loadout;
   localName: string;
   participants?: RaceParticipant[];
+  isNetHost?: boolean;
   onFinishRace: (results: RaceResultSummary) => void;
   onPauseToggle?: (paused: boolean) => void;
   onHUDUpdate?: (hud: HUDState) => void;
   onSendNetState?: (state: NetRacerState) => void;
+  onSendNetStates?: (states: NetRacerState[]) => void;
   onSendNetItem?: (action: ItemNetworkAction) => void;
+  onSendNetFinish?: (timeMs: number, bestLapMs: number) => void;
   onFatalError?: (message: string) => void;
   botMode?: boolean;
   skipCountdown?: boolean;
@@ -305,6 +308,7 @@ export class RaceEngine {
       onLaunchPredator: () => this.launchPredatorMissile(),
       onRemoteItemAction: (a) => this.config.onSendNetItem?.(a),
     });
+    this.itemSystem.broadcastAI = Boolean(config.mode === 'ONLINE' && config.isNetHost);
     this.scene.add(this.itemSystem.group);
 
     this.input = new InputManager(settings);
@@ -440,7 +444,52 @@ export class RaceEngine {
     r.netTarget = { ...st, receivedAt: performance.now() };
   }
 
+  public applyRemoteStates(list: NetRacerState[]): void {
+    if (!Array.isArray(list)) return;
+    for (const st of list) this.applyRemoteState(st);
+  }
+
+  public applyRemoteFinish(id: string, timeMs: number, bestLapMs: number): void {
+    const r = this.racers.find((x) => x.id === id);
+    if (!r || r.isLocal) return;
+    r.finished = true;
+    r.lap = this.spline.track.laps;
+    r.finishTimeMs = Math.max(1000, timeMs);
+    r.bestLapMs = Math.max(0, bestLapMs);
+    r.totalProgress = 100 - r.finishTimeMs * 1e-6;
+  }
+
+  public handleRemotePlayerLeft(id: string, newHostId?: string): void {
+    const dropped = this.racers.find((x) => x.id === id);
+    if (dropped && !dropped.isLocal) {
+      dropped.isRemote = false;
+      dropped.isAI = true;
+      dropped.netTarget = undefined;
+      logger.info('NET', `Player ${dropped.name} disconnected — AI took over their kart`);
+    }
+    const local = this.racers.find((x) => x.isLocal);
+    if (newHostId && local && newHostId === local.id) {
+      this.config.isNetHost = true;
+      this.itemSystem.broadcastAI = true;
+      for (const r of this.racers) {
+        if (r.isRemote && r.id.startsWith('ai_')) {
+          r.isRemote = false;
+          r.isAI = true;
+          r.netTarget = undefined;
+        }
+      }
+      logger.info('NET', 'Promoted to race host — now simulating shared AI racers');
+    }
+  }
+
   public applyRemoteItemAction(action: ItemNetworkAction): void {
+    if (action.kind === 'predator_blast' && action.x !== undefined && action.y !== undefined && action.z !== undefined) {
+      const blastPos = new THREE.Vector3(action.x, action.y, action.z);
+      this.lightningFlash = Math.max(this.lightningFlash, 0.65);
+      this.camTrauma = Math.min(1, this.camTrauma + 0.75);
+      this.itemSystem.explodeAt(blastPos, 28, this.racers, 'predator');
+      return;
+    }
     const r = this.racers.find((x) => x.id === action.casterId);
     if (!r || r.isLocal) return;
     if (action.kind === 'use' && action.itemId) {
@@ -663,6 +712,10 @@ export class RaceEngine {
             this.audio.playFinish(rx.rank);
             this.audio.setMusicOverride('victory');
             this.finishHoldTimer = 2.6;
+            if (this.config.mode === 'ONLINE') {
+              const bestLap = Math.round(rx.bestLapMs || rx.finishTimeMs / this.spline.track.laps);
+              this.config.onSendNetFinish?.(Math.round(rx.finishTimeMs), bestLap);
+            }
           }
         },
         onSpark: (rx, color) => {
@@ -849,30 +902,38 @@ export class RaceEngine {
     this.audio.setMusicOverride(local.finished ? 'victory' : local.starTimer > 0 ? 'star' : null);
     this.audio.updateEngine(Math.abs(local.speed) / 48, local.boostTimer > 0, local.drifting, false);
 
-    // Online state broadcast at 20 Hz
-    if (this.config.mode === 'ONLINE' && this.config.onSendNetState) {
+    // Online state broadcast at 20 Hz (host batches local + shared AI racers!)
+    if (this.config.mode === 'ONLINE' && (this.config.onSendNetStates || this.config.onSendNetState)) {
       const nowMs = performance.now();
       if (nowMs - this.lastNetSendMs >= 50) {
         this.lastNetSendMs = nowMs;
-        this.config.onSendNetState({
-          id: local.id,
-          x: local.pos.x,
-          y: local.pos.y,
-          z: local.pos.z,
-          yaw: local.yaw,
-          pitch: local.pitch,
-          roll: local.roll,
-          speed: local.speed,
-          steer: local.visualSteer,
-          driftTier: local.driftTier,
-          gliding: local.gliding,
-          star: local.starTimer > 0,
-          shrunk: local.shrunkTimer > 0,
-          spinout: local.spinoutTimer > 0,
-          lap: local.lap,
-          s: local.s,
-          coins: local.coins,
+        const pack = (rx: RacerState): NetRacerState => ({
+          id: rx.id,
+          x: rx.pos.x,
+          y: rx.pos.y,
+          z: rx.pos.z,
+          yaw: rx.yaw,
+          pitch: rx.pitch,
+          roll: rx.roll,
+          speed: rx.speed,
+          steer: rx.visualSteer,
+          driftTier: rx.driftTier,
+          gliding: rx.gliding,
+          star: rx.starTimer > 0,
+          shrunk: rx.shrunkTimer > 0,
+          spinout: rx.spinoutTimer > 0,
+          lap: rx.lap,
+          s: rx.s,
+          coins: rx.coins,
         });
+        if (this.config.onSendNetStates) {
+          const list = this.config.isNetHost
+            ? this.racers.filter((rx) => rx.isLocal || rx.isAI).map(pack)
+            : [pack(local)];
+          this.config.onSendNetStates(list);
+        } else if (this.config.onSendNetState) {
+          this.config.onSendNetState(pack(local));
+        }
       }
     }
 
@@ -961,6 +1022,16 @@ export class RaceEngine {
       this.camTrauma = 1.0;
       this.input.pulseHaptics(1.0, 350);
       this.itemSystem.explodeAt(new THREE.Vector3(p.pos.x, groundY + 1.0, p.pos.z), 28, this.racers, 'predator');
+      const local = this.racers.find((r) => r.isLocal);
+      if (local && this.config.mode === 'ONLINE') {
+        this.config.onSendNetItem?.({
+          kind: 'predator_blast',
+          casterId: local.id,
+          x: p.pos.x,
+          y: groundY + 1.0,
+          z: p.pos.z,
+        });
+      }
       logger.info('COMBAT', `Predator Missile detonated at (${p.pos.x.toFixed(1)}, ${groundY.toFixed(1)}, ${p.pos.z.toFixed(1)})`);
     }
   }
