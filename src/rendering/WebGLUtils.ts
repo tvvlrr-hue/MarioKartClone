@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { logger } from '../debug/Logger';
+import { bugSnap } from '../debug/BugSnap';
 
 export interface SafeWebGLResult {
   renderer: THREE.WebGLRenderer | null;
@@ -48,6 +49,12 @@ export function createSafeWebGLRenderer(opts: {
 
   let gpuInfo = 'WebGL ready';
   try {
+    renderer.debug.checkShaderErrors = true;
+    renderer.debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
+      const msg = gl.getProgramInfoLog(program) || gl.getShaderInfoLog(vertexShader) || gl.getShaderInfoLog(fragmentShader) || 'Unknown shader compile error';
+      bugSnap.recordShaderError(msg);
+      logger.error('WEBGL', `${label} shader error: ${msg}`);
+    };
     const gl = renderer.getContext();
     const version = gl.getParameter(gl.VERSION);
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');

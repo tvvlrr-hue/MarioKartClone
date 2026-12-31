@@ -1,0 +1,695 @@
+{
+ "_about": "Single source of truth for every shared number and name in GameStarterPack. tools/pack_lint.py fails if any module disagrees. Change a value here first, then run tools/pack_build.py.",
+ "pack_version": "2.5.0",
+ "conventions": {
+  "units": "metres, seconds, kilograms, radians in code (degrees only in UI, CLI and JSON fields named *_deg)",
+  "coordinates": "Declare once in AI_HANDOFF_STATE.md. Pack examples use left-handed, +Y up, +Z forward unless the engine says otherwise.",
+  "depth": "Reverse-Z 32-bit float: near=1.0, far=0.0, compare GREATER_EQUAL, clear to 0.0. A positive bias moves a surface TOWARD the camera.",
+  "seed_fold": "WorldSeed32 = uint32(seed64 ^ (seed64 >> 32)). Never a raw cast.",
+  "prop_hash": "HashMix32(HashMix32(HashMix32(salt, chunkX), chunkZ), localPropIndex) as defined in 04_04. Socketed props pack the socket into localPropIndex. The cook step must prove there are no duplicates and change the salt if there are."
+ },
+ "hotkeys": {
+  "F1": "Developer console and command palette (also `)",
+  "F2": "Performance profiler and budgets HUD",
+  "F3": "Detached free camera",
+  "F4": "Teleport player to camera crosshair",
+  "F5": "Hot-reload shaders, data tables and configs",
+  "F6": "Cycle debug gizmos: Physics > NavMesh/Lanes > AI > Audio > Net AOI > Off",
+  "F7": "Cycle render views: Lit > Albedo > Roughness/Metallic > World Normals > Motion Vectors > Overdraw > Depth",
+  "F8": "Bug-Snap plus flight recorder dump",
+  "F9": "Clean screenshot / photo mode",
+  "F10": "Pause simulation and step one tick"
+ },
+ "cli_flags": {
+  "--autostart": "flag: skip menus, go straight into play",
+  "--seed": "uint64: world and PRNG seed",
+  "--dt": "float seconds: fixed simulation step",
+  "--test-scenario": "string: named start state",
+  "--bot-script": "path: bot_script.json to play",
+  "--verify-out": "dir: write telemetry.json and captures here, then exit 0 or 1",
+  "--teleport": "x,y,z: player start position",
+  "--cam": "yaw,pitch in degrees",
+  "--tod": "0.0-24.0: time of day",
+  "--weather": "state:0.0-1.0",
+  "--pseudo-loc": "flag: replace UI text with long accented text"
+ },
+ "cli_web_equivalent": "Web builds read the same names from the query string without the dashes, e.g. ?autostart=1&seed=1337&bot-script=smoke.json, and publish results on window.__GSP_TELEMETRY__.",
+ "paths": {
+  "build": "Build/Release/",
+  "verification": "Build/Verification_Temp/",
+  "verification_failed": "Build/Verification_Failed/",
+  "bug_reports": "BugReports/",
+  "raw_assets": "AssetsRaw/",
+  "cooked_assets": "AssetsCooked/",
+  "saves": "SavedGames/",
+  "handoff": "AI_HANDOFF_STATE.md"
+ },
+ "qa": {
+  "retry_cap": 4,
+  "who_can_block": "Only a deterministic check or a human. A vision model may only add notes to advisory[].",
+  "verdicts": [
+   "PASS",
+   "PASS_WITH_GAPS",
+   "FAIL"
+  ]
+ },
+ "telemetry_gates": {
+  "assertions_failed": {
+   "op": "==",
+   "value": 0,
+   "required": true
+  },
+  "unhandled_exceptions": {
+   "op": "==",
+   "value": 0,
+   "required": true
+  },
+  "missing_asset_fallbacks": {
+   "op": "==",
+   "value": 0,
+   "required": true
+  },
+  "nan_detected": {
+   "op": "==",
+   "value": 0,
+   "required": true
+  },
+  "shader_compile_errors": {
+   "op": "==",
+   "value": 0,
+   "required": true
+  },
+  "captures_blank": {
+   "op": "==",
+   "value": 0,
+   "required": true
+  },
+  "gpu_validation_errors": {
+   "op": "==",
+   "value": 0,
+   "required": false
+  },
+  "device_removed": {
+   "op": "==",
+   "value": 0,
+   "required": false
+  },
+  "soak_vram_drift_mb": {
+   "op": "<=",
+   "value": 16.0,
+   "required": false
+  },
+  "descriptor_leak_count": {
+   "op": "==",
+   "value": 0,
+   "required": false
+  },
+  "pseudo_loc_overflows": {
+   "op": "==",
+   "value": 0,
+   "required": false
+  },
+  "audio_missing_banks": {
+   "op": "==",
+   "value": 0,
+   "required": false
+  },
+  "p95_frame_ms": {
+   "op": "<=",
+   "value": "tier.frame_ms",
+   "required": false,
+   "skip_if": "software_renderer"
+  },
+  "heap_drift_mb": {
+   "op": "<=",
+   "value": 16.0,
+   "required": false
+  }
+ },
+ "textures": {
+  "AlbedoMap": "BC7_UNORM_SRGB",
+  "NormalMap": "BC5_UNORM, two channels: n.xy = rg*2-1, n.z = sqrt(saturate(1-dot(n.xy,n.xy)))",
+  "ORMHMap": "BC7_UNORM linear: R=AO G=Roughness B=Metallic A=Height",
+  "HeightMap": "BC4_UNORM alternative to ORMH.a",
+  "ColorLUT": "32^3 by default, 64^3 allowed on High and Ultra; RGBA16F or RGB10A2; sampled through a PQ or log shaper when the input is HDR",
+  "web_note": "Web builds ship PNG/WebP or KTX2 (Basis); glTF packs metallic in B and roughness in G, occlusion in R, which matches ORM."
+ },
+ "per_instance_wear": [
+  "BaseAge",
+  "AccumulatedDirt",
+  "SurfaceWetness",
+  "DamageFactor"
+ ],
+ "surface_mu": {
+  "dry_asphalt": [
+   1.05,
+   0.015
+  ],
+  "damp_asphalt": [
+   0.88,
+   0.018
+  ],
+  "wet_asphalt": [
+   0.82,
+   0.022
+  ],
+  "standing_puddle": [
+   0.45,
+   0.06
+  ],
+  "gravel_dirt": [
+   0.72,
+   0.045
+  ],
+  "sand_mud": [
+   0.56,
+   0.08
+  ],
+  "packed_snow": [
+   0.42,
+   0.055
+  ],
+  "black_ice": [
+   0.18,
+   0.012
+  ]
+ },
+ "surface_mu_columns": [
+  "mu",
+  "drag"
+ ],
+ "hydroplaning_ms": "4.63 * sqrt(tire_pressure_psi)",
+ "timings_ms": {
+  "input_buffer": [
+   120,
+   150
+  ],
+  "coyote": [
+   80,
+   120
+  ],
+  "hit_stop_light": [
+   20,
+   40
+  ],
+  "hit_stop_medium": [
+   40,
+   65
+  ],
+  "hit_stop_heavy": [
+   65,
+   90
+  ],
+  "hit_stop_vehicle_or_prop": [
+   15,
+   25
+  ],
+  "heartbeat_interval": 1000,
+  "link_degraded_after": 3000,
+  "link_frozen_after": 8000
+ },
+ "packets": {
+  "0x01_ping": {
+   "struct": "<BIQ",
+   "bytes": 13,
+   "fields": "Opcode, Seq, ClientMonotonicMs"
+  },
+  "0x01_pong": {
+   "struct": "<BIQQ",
+   "bytes": 21,
+   "fields": "Opcode, Seq, ClientMonotonicMs, ServerMonotonicMs"
+  },
+  "0x02_input_batch_header": {
+   "struct": "<BIIB",
+   "bytes": 10,
+   "fields": "Opcode, NewestInputTick, LastServerTickSeen, Count; then Count input records, newest first"
+  },
+  "0x03_state_ack": {
+   "struct": "<BII",
+   "bytes": 9,
+   "fields": "Opcode, ServerTickAcked, AckBits32"
+  },
+  "0x10_world_weather_sync": {
+   "struct": "<BIIffffff",
+   "bytes": 33,
+   "fields": "Opcode, ServerTick, WorldSeed32, TimeOfDay, WeatherTime, RainIntensity, GlobalWetness, WindX, WindZ"
+  },
+  "0x20_entity_state_full": {
+   "struct": "<BIIIfffffffffffB",
+   "bytes": 58,
+   "fields": "Opcode, ServerTick, InputAckSeq, EntityId, Pos3, Rot4, Vel3, AuxAxis, StateFlags"
+  },
+  "0x21_entity_state_compact": {
+   "struct": "<BIHIIhhhIhhhhB",
+   "bytes": 34,
+   "fields": "See 09_01"
+  },
+  "0x22_world_prop_destruction": {
+   "struct": "<BIIfffB",
+   "bytes": 22,
+   "fields": "Opcode, ServerTick, PropHash, Impulse3, DamageTierFlags"
+  },
+  "0x23_snapshot_batch_header": {
+   "struct": "<BIIH",
+   "bytes": 11,
+   "fields": "Opcode, ServerTick, BaselineTick, EntityCount; then EntityCount compact or delta records"
+  },
+  "0x24_reliable_event_header": {
+   "struct": "<BIH",
+   "bytes": 7,
+   "fields": "Opcode, EventSeq, PayloadLen; then payload"
+  }
+ },
+ "events": {
+  "OnSurfaceImpact": {
+   "owner": "04_01",
+   "consumers": [
+    "04_04",
+    "02_06",
+    "07_01",
+    "02_05",
+    "08_03",
+    "03_03"
+   ],
+   "payload": {
+    "entityA": "u32",
+    "entityB": "u32",
+    "posWS": "f32x3",
+    "normalWS": "f32x3",
+    "impulseNs": "f32",
+    "surfaceMatId": "u16"
+   }
+  },
+  "OnDestructionTierChanged": {
+   "owner": "04_04",
+   "consumers": [
+    "06_01",
+    "05_05",
+    "09_01",
+    "01_04",
+    "02_06"
+   ],
+   "payload": {
+    "propHash": "u32",
+    "chunkX": "i32",
+    "chunkZ": "i32",
+    "oldTier": "u8",
+    "newTier": "u8",
+    "impulseNs": "f32x3"
+   }
+  },
+  "OnWeatherPhaseChanged": {
+   "owner": "05_05",
+   "consumers": [
+    "06_02",
+    "02_06",
+    "07_01",
+    "04_02"
+   ],
+   "payload": {
+    "biomeId": "u16",
+    "oldState": "u8",
+    "newState": "u8",
+    "severity01": "f32"
+   }
+  },
+  "OnTraversalModeChanged": {
+   "owner": "04_03",
+   "consumers": [
+    "02_05",
+    "07_01",
+    "08_03",
+    "08_01",
+    "09_01"
+   ],
+   "payload": {
+    "actorId": "u32",
+    "oldMode": "u8",
+    "newMode": "u8",
+    "hostEntityId": "u32",
+    "seatIndex": "u8"
+   }
+  },
+  "OnCrimeWitnessed": {
+   "owner": "06_03",
+   "consumers": [
+    "06_02",
+    "07_02",
+    "08_01",
+    "06_05"
+   ],
+   "payload": {
+    "actorId": "u32",
+    "witnessId": "u32",
+    "crimeType": "u16",
+    "posWS": "f32x3",
+    "severity01": "f32"
+   }
+  },
+  "OnDialogueLineStarted": {
+   "owner": "06_05",
+   "consumers": [
+    "07_02",
+    "03_04",
+    "08_04",
+    "08_01"
+   ],
+   "payload": {
+    "speakerId": "u32",
+    "locKeyHash": "u32",
+    "audioHandle": "u32",
+    "visemeTrackId": "u32"
+   }
+  }
+ },
+ "frame_order": [
+  "Input and buffering (08_03)",
+  "Dev command queue (01_03)",
+  "Net receive and reconcile (09_01)",
+  "Fixed tick: weather and world state (05_05)",
+  "Fixed tick: AI, gameplay and quests (06_*)",
+  "Fixed tick: physics, vehicles, traversal (04_01-04_03)",
+  "Fixed tick: destruction and nav carve (04_04, 06_01)",
+  "Fixed tick: animation, IK, ragdoll, face (03_02-03_04)",
+  "Net send (09_01)",
+  "Streaming and origin rebase (01_02)",
+  "Camera (02_05)",
+  "Audio, using this frame's camera as listener (07_*)",
+  "Render snapshot, includes camera state (01_01)",
+  "GPU stages 1-9 (02_*)",
+  "UI composite, encode, haptics, present (08_*, 02_04)"
+ ],
+ "gpu_stages": [
+  "1 Depth / G-buffer / motion vectors",
+  "2 Shadows, Hi-Z, AO",
+  "3 Direct + indirect light, reflections, sky, fog (pre-exposed)",
+  "4 Transparents, water, VFX, reactive mask",
+  "5 Temporal upscale / AA",
+  "6 DoF, motion blur, bloom (linear HDR)",
+  "7 Exposure histogram, tone map, LUT via shaper",
+  "8 Chromatic aberration, vignette, sharpen, then grain",
+  "9 Blend UI in LINEAR display light, then encode sRGB / scRGB / PQ"
+ ],
+ "budgets": {
+  "_about": "PLANNING ALLOCATIONS for a game that uses every system at once, not measurements. Replace with your profiler's numbers. A module may use another module's unused share. gpu_ms = GPU time. cpu_ms = time on the frame's critical path (work spread across worker threads can cost more core-time).",
+  "tiers": [
+   "low",
+   "medium",
+   "high",
+   "ultra"
+  ],
+  "targets": {
+   "low": {
+    "fps": 30,
+    "frame_ms": 33.3,
+    "vram_card_gb": 2,
+    "process_ram_gb": 4
+   },
+   "medium": {
+    "fps": 60,
+    "frame_ms": 16.6,
+    "vram_card_gb": 4,
+    "process_ram_gb": 6
+   },
+   "high": {
+    "fps": 60,
+    "frame_ms": 16.6,
+    "vram_card_gb": 8,
+    "process_ram_gb": 10
+   },
+   "ultra": {
+    "fps": 60,
+    "frame_ms": 16.6,
+    "vram_card_gb": 12,
+    "process_ram_gb": 16,
+    "note": "4K output through an upscaler. 120 FPS needs every line halved."
+   }
+  },
+  "headroom_ms": 1.5,
+  "gpu_ms": {
+   "02_01": [
+    4.0,
+    2.4,
+    2.4,
+    2.4
+   ],
+   "02_02": [
+    5.0,
+    3.4,
+    3.8,
+    4.2
+   ],
+   "02_03": [
+    1.5,
+    0.9,
+    1.1,
+    1.2
+   ],
+   "02_04": [
+    3.0,
+    1.8,
+    1.9,
+    2.0
+   ],
+   "02_06": [
+    2.0,
+    1.0,
+    1.2,
+    1.1
+   ],
+   "05_01": [
+    1.5,
+    0.8,
+    0.8,
+    0.7
+   ],
+   "05_03": [
+    1.5,
+    0.7,
+    0.8,
+    0.7
+   ],
+   "05_04": [
+    1.5,
+    0.9,
+    1.1,
+    1.1
+   ],
+   "05_05": [
+    1.5,
+    0.8,
+    1.0,
+    1.0
+   ],
+   "08_01": [
+    0.6,
+    0.4,
+    0.4,
+    0.4
+   ]
+  },
+  "cpu_ms": {
+   "01_01": [
+    2.8,
+    1.4,
+    1.4,
+    1.4
+   ],
+   "01_02": [
+    0.8,
+    0.5,
+    0.5,
+    0.5
+   ],
+   "01_03": [
+    0.15,
+    0.12,
+    0.1,
+    0.08
+   ],
+   "01_04": [
+    0.3,
+    0.2,
+    0.2,
+    0.2
+   ],
+   "02_05": [
+    0.1,
+    0.12,
+    0.15,
+    0.2
+   ],
+   "02_01": [
+    4.0,
+    2.0,
+    2.0,
+    1.8
+   ],
+   "03_03": [
+    1.2,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "03_04": [
+    0.1,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "04_01": [
+    3.0,
+    1.8,
+    1.8,
+    1.8
+   ],
+   "04_02": [
+    0.5,
+    0.4,
+    0.5,
+    0.5
+   ],
+   "04_03": [
+    0.4,
+    0.3,
+    0.4,
+    0.4
+   ],
+   "04_04": [
+    0.5,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "05_01": [
+    0.3,
+    0.2,
+    0.2,
+    0.2
+   ],
+   "05_02": [
+    0.2,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "06_01": [
+    0.8,
+    0.5,
+    0.5,
+    0.5
+   ],
+   "06_02": [
+    1.4,
+    0.8,
+    0.8,
+    0.8
+   ],
+   "06_03": [
+    0.5,
+    0.3,
+    0.3,
+    0.3
+   ],
+   "06_04": [
+    0.2,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "06_05": [
+    0.1,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "07_01": [
+    0.6,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "07_02": [
+    0.1,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "08_01": [
+    0.6,
+    0.4,
+    0.4,
+    0.4
+   ],
+   "08_03": [
+    0.1,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "08_04": [
+    0.1,
+    0.1,
+    0.1,
+    0.1
+   ],
+   "09_01": [
+    1.0,
+    0.7,
+    0.7,
+    0.7
+   ],
+   "09_03": [
+    0.05,
+    0.05,
+    0.05,
+    0.05
+   ]
+  },
+  "vram_mb": {
+   "texture_pool": [
+    600,
+    1500,
+    3000,
+    5000
+   ],
+   "meshes_and_bvh": [
+    200,
+    500,
+    1100,
+    1800
+   ],
+   "render_targets_and_shadows": [
+    350,
+    650,
+    1000,
+    1600
+   ],
+   "terrain_foliage_sky": [
+    120,
+    300,
+    700,
+    1100
+   ],
+   "vfx_ui_misc": [
+    100,
+    200,
+    350,
+    500
+   ]
+  },
+  "vram_max_fraction_of_card": 0.85
+ },
+ "design_floors": {
+  "text_contrast_min": 4.5,
+  "large_text_contrast_min": 3.0,
+  "ui_component_contrast_min": 3.0,
+  "ui_scale_max_pct": 200,
+  "min_text_px_1080p": {
+   "pc": 18,
+   "console": 26
+  },
+  "touch_target_min_px": 44,
+  "flashes_per_second_max": 3
+ }
+}

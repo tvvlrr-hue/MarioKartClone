@@ -1,5 +1,6 @@
 import { CCClass, CC_MULTIPLIERS, TRACKS } from '../data/tracks';
 import { Loadout } from '../data/roster';
+import { loadVerifiedJson, saveVerifiedJson } from './SafeStorage';
 
 export interface LeaderboardEntry {
   id: string;
@@ -40,6 +41,8 @@ export interface GhostRecording {
 
 const LB_KEY = 'shellshock_leaderboards_v1';
 const GHOST_KEY = 'shellshock_ghosts_v1';
+const LB_SCHEMA = 1;
+const GHOST_SCHEMA = 1;
 
 export function formatTime(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
@@ -60,24 +63,19 @@ export class LeaderboardStore {
   }
 
   private loadEntries(): LeaderboardEntry[] {
-    try {
-      const raw = localStorage.getItem(LB_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
+    const { data } = loadVerifiedJson<LeaderboardEntry[]>(LB_KEY, LB_SCHEMA);
+    return Array.isArray(data) ? data : [];
   }
 
   private loadGhosts(): Record<string, GhostRecording> {
-    try {
-      const raw = localStorage.getItem(GHOST_KEY);
-      if (!raw) return {};
-      return JSON.parse(raw) ?? {};
-    } catch {
-      return {};
-    }
+    const { data } = loadVerifiedJson<Record<string, GhostRecording>>(GHOST_KEY, GHOST_SCHEMA);
+    return data && typeof data === 'object' ? data : {};
+  }
+
+  public reload(): void {
+    this.entries = this.loadEntries();
+    this.ghosts = this.loadGhosts();
+    this.ensureSeeds();
   }
 
   private ensureSeeds(): void {
@@ -182,9 +180,7 @@ export class LeaderboardStore {
     const existing = this.ghosts[key];
     if (!existing || ghost.timeMs < existing.timeMs) {
       this.ghosts[key] = ghost;
-      try {
-        localStorage.setItem(GHOST_KEY, JSON.stringify(this.ghosts));
-      } catch {}
+      saveVerifiedJson(GHOST_KEY, GHOST_SCHEMA, this.ghosts);
       return true;
     }
     return false;
@@ -204,9 +200,7 @@ export class LeaderboardStore {
   }
 
   private saveEntries(): void {
-    try {
-      localStorage.setItem(LB_KEY, JSON.stringify(this.entries));
-    } catch {}
+    saveVerifiedJson(LB_KEY, LB_SCHEMA, this.entries);
   }
 
   public async fetchFromServer(httpUrl: string, trackId: string, cc: CCClass): Promise<LeaderboardEntry[] | null> {

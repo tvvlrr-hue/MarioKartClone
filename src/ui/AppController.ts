@@ -5,6 +5,7 @@ import { CCClass, CUPS, TRACKS, getCup } from '../data/tracks';
 import { buildAIRivalLoadouts, getCharacter, getKart } from '../data/roster';
 import { SettingsStore } from '../storage/SettingsStore';
 import { LeaderboardStore } from '../storage/LeaderboardStore';
+import { CareerStore, getRankInfo } from '../storage/CareerStore';
 import { ShowroomScene } from '../rendering/ShowroomScene';
 import { RaceEngine, RaceMode, RaceParticipant, RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaEngine, ArenaMatchResult } from '../game/ArenaEngine';
@@ -46,6 +47,7 @@ export class AppController {
   private audio = new AudioEngine();
   private settings = new SettingsStore();
   private leaderboards = new LeaderboardStore();
+  private career = new CareerStore();
   private showroom: ShowroomScene | null = null;
   private raceEngine: RaceEngine | null = null;
   private arenaEngine: ArenaEngine | null = null;
@@ -181,6 +183,8 @@ export class AppController {
     window.addEventListener('keydown', unlockOnce, { once: true });
 
     this.syncAudioVolumes();
+    this.injectColorblindFilters();
+    this.applyAccessibility();
     this.updateMusicChip();
 
     // Direct-boot CLI/URL playtest flags (Starter Pack 09 Autonomous Playtest Protocol)
@@ -229,6 +233,10 @@ export class AppController {
       this.ensureShowroom();
       this.showScreen('menu');
       this.refreshPublicRooms();
+    } else if (params.get('tab') === 'settings') {
+      this.menuTab = 'settings';
+      this.ensureShowroom();
+      this.showScreen('menu');
     } else {
       this.ensureShowroom();
       this.showScreen('menu');
@@ -238,6 +246,31 @@ export class AppController {
   private syncAudioVolumes(): void {
     const s = this.settings.get();
     this.audio.setVolumes(s.masterVolume, s.musicVolume, s.sfxVolume, s.muted);
+    this.applyAccessibility();
+  }
+
+  private injectColorblindFilters(): void {
+    if (document.getElementById('ssgp-cb-filters')) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.id = 'ssgp-cb-filters';
+    svg.setAttribute('aria-hidden', 'true');
+    svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none';
+    svg.innerHTML = `
+      <defs>
+        <filter id="cb-deuteranopia"><feColorMatrix type="matrix" values="0.625 0.375 0 0 0 0.7 0.3 0 0 0 0 0.3 0.7 0 0 0 0 0 1 0"/></filter>
+        <filter id="cb-protanopia"><feColorMatrix type="matrix" values="0.567 0.433 0 0 0 0.558 0.442 0 0 0 0 0.242 0.758 0 0 0 0 0 1 0"/></filter>
+        <filter id="cb-tritanopia"><feColorMatrix type="matrix" values="0.95 0.05 0 0 0 0 0.433 0.567 0 0 0 0.475 0.525 0 0 0 0 0 1 0"/></filter>
+      </defs>
+    `;
+    document.body.appendChild(svg);
+  }
+
+  private applyAccessibility(): void {
+    const s = this.settings.get();
+    const html = document.documentElement;
+    html.style.setProperty('--hud-scale', String(Math.max(0.85, Math.min(1.4, s.hudScale || 1))));
+    html.dataset.highContrast = s.highContrastHud ? '1' : '0';
+    html.dataset.colorblind = s.colorblindMode || 'none';
   }
 
   private updateMusicChip(): void {
@@ -465,6 +498,11 @@ export class AppController {
         onChangePlayerName: (name) => {
           this.settings.update({ playerName: name.trim().slice(0, 18) || 'Racer' });
         },
+        careerSummary: (() => {
+          const cd = this.career.get();
+          const ri = getRankInfo(cd.xp);
+          return { rankTitle: ri.title, badge: ri.badge, totalCoins: cd.totalCoins, trophies: this.career.getTrophyCount() };
+        })(),
         onMode: (target) => {
           this.audio.unlock();
           this.audio.playUI('click');
@@ -564,6 +602,7 @@ export class AppController {
         selectedTrackId: this.lbTrackId,
         selectedCC: this.lbCC,
         leaderboards: this.leaderboards,
+        career: this.career,
         onSelectTrack: (id) => {
           this.audio.playUI('click');
           this.lbTrackId = id;
@@ -843,6 +882,7 @@ export class AppController {
         onHUDUpdate: (h) => this.arenaHud?.update(h),
         onFatalError: (msg) => this.showRaceError(msg),
         onMatchEnd: (res) => {
+          this.career.recordSoccerMatch({ won: res.won, goals: res.playerGoals, shots: res.playerShots });
           this.lastArenaResult = res;
           this.showScreen('arenaResults');
         },
@@ -922,15 +962,31 @@ export class AppController {
         onSendNetStates: mode === 'ONLINE' ? (list) => this.mp.sendRaceStates(list) : undefined,
         onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,
         onSendNetFinish: mode === 'ONLINE' ? (id, t, b) => this.mp.sendFinish(id, t, b) : undefined,
+        getNetHealth: mode === 'ONLINE' ? () => this.mp.getNetworkHealth() : undefined,
         onFatalError: (msg) => this.showRaceError(msg),
         onFinishRace: (summary) => {
           this.lastResults = summary;
+          const localRow = summary.rows.find((rw) => rw.isLocal);
+          if (localRow) {
+            this.career.recordRaceFinish({
+              rank: localRow.rank,
+              coins: bugSnap.telemetry.coins,
+              cc: summary.cc,
+              mode: summary.mode,
+            });
+          }
           if (summary.mode === 'GP') {
             for (const row of summary.rows) {
               const pts = GP_POINTS[row.rank - 1] ?? 0;
               const prev = this.gpPoints.get(row.name) ?? { name: row.name, points: 0, isLocal: row.isLocal };
               prev.points += pts;
               this.gpPoints.set(row.name, prev);
+            }
+            const cup = getCup(this.selectedCupId);
+            if (this.gpIndex >= cup.tracks.length - 1) {
+              const sortedGp = Array.from(this.gpPoints.values()).sort((a, b) => b.points - a.points);
+              const myGpRank = sortedGp.findIndex((p) => p.isLocal) + 1;
+              if (myGpRank > 0) this.career.recordCupFinish({ cupId: this.selectedCupId, cc: summary.cc, rank: myGpRank });
             }
           }
           this.showScreen('results');
@@ -1005,10 +1061,12 @@ export class AppController {
         onSendArenaCar: (c) => this.mp.sendArenaCar(c),
         onSendArenaFinish: (res) => this.mp.sendArenaFinish(res),
       },
+      getNetHealth: () => this.mp.getNetworkHealth(),
       onHUDUpdate: (h) => this.arenaHud?.update(h),
       onFatalError: (msg) => this.showRaceError(msg),
       onMatchEnd: (res) => {
         if (this.mp.isHost) this.mp.sendArenaFinish(res);
+        this.career.recordSoccerMatch({ won: res.won, goals: res.playerGoals, shots: res.playerShots });
         this.lastArenaResult = res;
         this.showScreen('arenaResults');
       },

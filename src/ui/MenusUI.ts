@@ -1,7 +1,9 @@
 import { CCClass, CUPS, TRACKS, getCup, getTrack } from '../data/tracks';
 import { getCharacter, getKart } from '../data/roster';
 import { LeaderboardStore, formatTime } from '../storage/LeaderboardStore';
-import { ControlBindings, SettingsStore, formatKeyCode } from '../storage/SettingsStore';
+import { ControlBindings, ColorblindMode, SettingsStore, formatKeyCode } from '../storage/SettingsStore';
+import { exportAllProfileData, importAllProfileData } from '../storage/SafeStorage';
+import { CareerStore, getRankInfo } from '../storage/CareerStore';
 import { LobbyState, PublicRoomSummary } from '../net/MultiplayerManager';
 import { RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaMatchResult } from '../game/ArenaEngine';
@@ -31,6 +33,7 @@ export function buildMainMenuEl(opts: {
   arenaThemeId: ArenaThemeId;
   onCycleArenaTheme: (dir: 1 | -1) => void;
   onChangePlayerName: (name: string) => void;
+  careerSummary?: { rankTitle: string; badge: string; totalCoins: number; trophies: number };
   onMode: (mode: 'GP' | 'VS' | 'TT' | 'SPLIT' | 'ARENA' | 'ARENA_QUICK' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
   onlineSubContent?: HTMLElement;
   settingsSubContent?: HTMLElement;
@@ -61,6 +64,15 @@ export function buildMainMenuEl(opts: {
         </div>
         <strong>${escHtml(opts.charName)} (${escHtml(opts.skinName)})</strong>
         <span style="color:var(--text-muted)"> · ${escHtml(opts.kartName)}</span>
+        ${
+          opts.careerSummary
+            ? `<div style="margin-top:4px;font-size:11px;color:#fde047;display:flex;gap:10px;align-items:center">
+                 <span>${opts.careerSummary.badge} ${escHtml(opts.careerSummary.rankTitle)}</span>
+                 <span>🪙 ${opts.careerSummary.totalCoins}</span>
+                 <span>🏆 ${opts.careerSummary.trophies}</span>
+               </div>`
+            : ''
+        }
       </div>
     </div>
 
@@ -228,6 +240,7 @@ export function buildLeaderboardEl(opts: {
   selectedTrackId: string;
   selectedCC: CCClass;
   leaderboards: LeaderboardStore;
+  career?: CareerStore;
   onSelectTrack: (trackId: string) => void;
   onSelectCC: (cc: CCClass) => void;
   onRaceTrack: (trackId: string) => void;
@@ -248,6 +261,33 @@ export function buildLeaderboardEl(opts: {
       </div>
       <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
     </div>
+
+    ${
+      opts.career
+        ? (() => {
+            const c = opts.career.get();
+            const r = getRankInfo(c.xp);
+            const trophies = opts.career.getTrophyCount();
+            return `<div class="career-strip">
+              <div class="career-rank">
+                <span style="font-size:26px">${r.badge}</span>
+                <div>
+                  <div style="font-family:var(--font-display);font-size:18px;color:#fde047">${escHtml(r.title)}</div>
+                  <div style="font-size:11px;color:#cbd5e1">${c.xp} XP ${r.nextXp > r.minXp ? `· Next ${r.nextXp} XP` : '· MAX RANK'}</div>
+                  <div class="career-xp-bar"><div class="career-xp-fill" style="width:${Math.round(r.progress01 * 100)}%"></div></div>
+                </div>
+              </div>
+              <div class="career-stats">
+                <div><strong>${c.totalCoins}</strong><span>Coins</span></div>
+                <div><strong>${c.raceWins}</strong><span>Race Wins</span></div>
+                <div><strong>${trophies}</strong><span>Trophies</span></div>
+                <div><strong>${c.soccerGoals}</strong><span>Goals</span></div>
+                <div><strong>${c.soccerWins}</strong><span>Soccer Wins</span></div>
+              </div>
+            </div>`;
+          })()
+        : ''
+    }
 
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;align-items:center;justify-content:space-between">
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -393,6 +433,33 @@ export function buildSettingsEl(opts: {
         <div class="field-row"><label>Gamepad Haptics</label><input type="checkbox" data-field="haptics" ${s.haptics ? 'checked' : ''} /></div>
         <div class="field-row"><label>Show Minimap</label><input type="checkbox" data-field="showMinimap" ${s.showMinimap ? 'checked' : ''} /></div>
         <div class="field-row"><label>Show Speedometer</label><input type="checkbox" data-field="showSpeedometer" ${s.showSpeedometer ? 'checked' : ''} /></div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);font-family:var(--font-display);font-size:14px;color:var(--accent-cyan);margin-bottom:8px">ACCESSIBILITY &amp; COMFORT</div>
+        <div class="field-row"><label>Auto-Accelerate</label><input type="checkbox" data-field="autoAccelerate" ${s.autoAccelerate ? 'checked' : ''} /></div>
+        <div class="field-row"><label>Reduce Flashes (≤3/s)</label><input type="checkbox" data-field="reduceFlashes" ${s.reduceFlashes ? 'checked' : ''} /></div>
+        <div class="field-row"><label>High-Contrast HUD</label><input type="checkbox" data-field="highContrastHud" ${s.highContrastHud ? 'checked' : ''} /></div>
+        <div class="field-row">
+          <label>HUD Scale (${Math.round(s.hudScale * 100)}%)</label>
+          <input type="range" min="0.9" max="1.35" step="0.05" data-field="hudScale" value="${s.hudScale}" />
+        </div>
+        <div class="field-row">
+          <label>Stick Deadzone (${Math.round(s.gamepadDeadzone * 100)}%)</label>
+          <input type="range" min="0.05" max="0.28" step="0.01" data-field="gamepadDeadzone" value="${s.gamepadDeadzone}" />
+        </div>
+        <div class="field-row">
+          <label>Colorblind Mode</label>
+          <select data-field="colorblindMode">
+            <option value="none" ${s.colorblindMode === 'none' ? 'selected' : ''}>None</option>
+            <option value="deuteranopia" ${s.colorblindMode === 'deuteranopia' ? 'selected' : ''}>Deuteranopia (Green)</option>
+            <option value="protanopia" ${s.colorblindMode === 'protanopia' ? 'selected' : ''}>Protanopia (Red)</option>
+            <option value="tritanopia" ${s.colorblindMode === 'tritanopia' ? 'selected' : ''}>Tritanopia (Blue)</option>
+          </select>
+        </div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.12);font-family:var(--font-display);font-size:14px;color:var(--accent-gold);margin-bottom:8px">SAVE BACKUP</div>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-sm" style="flex:1" data-act="export-save">💾 Export JSON</button>
+          <button class="btn btn-sm btn-cyan" style="flex:1" data-act="import-save">📂 Import JSON</button>
+        </div>
+        <div data-ref="backupStatus" style="font-size:11px;color:var(--accent-cyan);margin-top:6px;min-height:14px"></div>
       </div>
 
       <div class="card">
@@ -418,18 +485,71 @@ export function buildSettingsEl(opts: {
     opts.settings.update({ playerName: (e.target as HTMLInputElement).value.trim() || 'Racer' });
   });
 
-  (['masterVolume', 'musicVolume', 'sfxVolume', 'cameraShakeScale'] as const).forEach((field) => {
+  (['masterVolume', 'musicVolume', 'sfxVolume', 'cameraShakeScale', 'hudScale', 'gamepadDeadzone'] as const).forEach((field) => {
     el.querySelector(`[data-field="${field}"]`)?.addEventListener('input', (e) => {
-      opts.settings.update({ [field]: Number((e.target as HTMLInputElement).value) });
+      const val = Number((e.target as HTMLInputElement).value);
+      opts.settings.update({ [field]: val });
+      const label = (e.target as HTMLInputElement).previousElementSibling;
+      if (label) {
+        if (field === 'hudScale') label.textContent = `HUD Scale (${Math.round(val * 100)}%)`;
+        else if (field === 'gamepadDeadzone') label.textContent = `Stick Deadzone (${Math.round(val * 100)}%)`;
+        else if (field === 'cameraShakeScale') label.textContent = `Camera Shake (${Math.round(val * 100)}%)`;
+        else if (field === 'masterVolume') label.textContent = `Master Volume (${Math.round(val * 100)}%)`;
+        else if (field === 'musicVolume') label.textContent = `Music Volume (${Math.round(val * 100)}%)`;
+        else if (field === 'sfxVolume') label.textContent = `SFX Volume (${Math.round(val * 100)}%)`;
+      }
       opts.onApply();
     });
   });
 
-  (['muted', 'shadows', 'particles', 'weatherEffects', 'showHints', 'dynamicCamera', 'haptics', 'showMinimap', 'showSpeedometer'] as const).forEach((field) => {
+  (['muted', 'shadows', 'particles', 'weatherEffects', 'showHints', 'dynamicCamera', 'haptics', 'showMinimap', 'showSpeedometer', 'autoAccelerate', 'reduceFlashes', 'highContrastHud'] as const).forEach((field) => {
     el.querySelector(`[data-field="${field}"]`)?.addEventListener('change', (e) => {
       opts.settings.update({ [field]: (e.target as HTMLInputElement).checked });
       opts.onApply();
     });
+  });
+
+  el.querySelector('[data-field="colorblindMode"]')?.addEventListener('change', (e) => {
+    opts.settings.update({ colorblindMode: (e.target as HTMLSelectElement).value as ColorblindMode });
+    opts.onApply();
+  });
+
+  const backupStatus = el.querySelector('[data-ref="backupStatus"]') as HTMLDivElement | null;
+  el.querySelector('[data-act="export-save"]')?.addEventListener('click', () => {
+    const json = exportAllProfileData();
+    const blob = new Blob([json], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `shellshock-gp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    if (backupStatus) backupStatus.textContent = 'Backup exported!';
+  });
+
+  el.querySelector('[data-act="import-save"]')?.addEventListener('click', () => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.onchange = () => {
+      const f = inp.files?.[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = importAllProfileData(String(reader.result ?? ''));
+        if (backupStatus) {
+          backupStatus.style.color = res.ok ? '#22c55e' : '#f87171';
+          backupStatus.textContent = res.ok
+            ? `Restored ${res.restoredCount ?? 0} sections! Reloading settings...`
+            : `Import failed: ${res.error}`;
+        }
+        if (res.ok) {
+          opts.settings.reload();
+          opts.onApply();
+        }
+      };
+      reader.readAsText(f);
+    };
+    inp.click();
   });
 
   el.querySelector('[data-field="graphicsQuality"]')?.addEventListener('change', (e) => {

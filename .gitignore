@@ -7,3 +7,11 @@ shellshock-launch.log
 server/leaderboards.json
 .env
 .env.local
+
+# GameStarterPack v2.5 verification artifacts & secrets
+/Build/
+__pycache__/
+*.pfx
+*.p12
+*.pem
+*.key

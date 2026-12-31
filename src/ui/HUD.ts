@@ -24,6 +24,7 @@ export class HUD {
   private lapEl: HTMLDivElement;
   private coinEl: HTMLDivElement;
   private timerEl: HTMLDivElement;
+  private netPillEl: HTMLDivElement;
   private speedEl: HTMLDivElement;
   private minimapCanvas: HTMLCanvasElement;
   private minimapCtx: CanvasRenderingContext2D;
@@ -61,6 +62,7 @@ export class HUD {
       <div class="hud-flash" style="opacity:0"></div>
       <div class="hud-item-box" data-ref="item"></div>
       <div class="hud-top-right">
+        <div class="hud-net-pill" data-ref="net" style="display:none"></div>
         <div class="hud-pill" data-ref="lap">LAP 1/3</div>
         <div class="hud-pill" data-ref="coins">🪙 0</div>
         <div class="hud-pill" data-ref="timer">0:00.000</div>
@@ -89,6 +91,7 @@ export class HUD {
     this.lapEl = this.el.querySelector('[data-ref="lap"]')!;
     this.coinEl = this.el.querySelector('[data-ref="coins"]')!;
     this.timerEl = this.el.querySelector('[data-ref="timer"]')!;
+    this.netPillEl = this.el.querySelector('[data-ref="net"]')!;
     this.speedEl = this.el.querySelector('[data-ref="speed"]')!;
     this.minimapCanvas = this.el.querySelector('.hud-minimap')!;
     this.minimapCtx = this.minimapCanvas.getContext('2d')!;
@@ -167,6 +170,19 @@ export class HUD {
     this.coinEl.textContent = `🪙 ${local.coins}`;
     this.timerEl.textContent = formatTime(h.raceTimeMs);
 
+    if (h.netHealth?.connected) {
+      const nh = h.netHealth;
+      this.netPillEl.style.display = 'inline-flex';
+      this.netPillEl.className = `hud-net-pill is-${nh.linkState}`;
+      this.netPillEl.textContent = nh.linkState === 'frozen'
+        ? '✖ LINK LOST'
+        : nh.linkState === 'degraded'
+          ? `⚠ ${nh.pingMs || '—'}ms`
+          : `● ${nh.pingMs || '—'}ms`;
+    } else {
+      this.netPillEl.style.display = 'none';
+    }
+
     this.speedEl.style.display = h.showSpeedometer ? 'block' : 'none';
     this.speedEl.innerHTML = `${h.speedKmh}<span>KM/H</span>`;
 
@@ -229,7 +245,8 @@ export class HUD {
 
     this.warnEl.style.display = h.incomingShell ? 'block' : 'none';
     this.inkEl.style.opacity = String(h.inkAlpha);
-    this.flashEl.style.opacity = String(h.lightningFlash * 0.75);
+    const maxFlash = h.reduceFlashes ? 0.30 : 0.78;
+    this.flashEl.style.opacity = String(Math.min(maxFlash, h.lightningFlash * maxFlash));
     this.boostLinesEl.style.display = h.boosting ? 'block' : 'none';
     this.pauseModal.style.display = h.paused ? 'flex' : 'none';
 

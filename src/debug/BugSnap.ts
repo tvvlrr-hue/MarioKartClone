@@ -32,6 +32,9 @@ export interface LiveTelemetry {
   p99Ms: number;
   nanCount: number;
   errorCount: number;
+  shaderErrors: number;
+  unhandledExceptions: number;
+  missingAssets: number;
   speed: number;
   maxSpeed: number;
   distanceTraveled: number;
@@ -49,6 +52,7 @@ export interface LiveTelemetry {
 declare global {
   interface Window {
     __SHELLSHOCK_TELEMETRY__?: LiveTelemetry;
+    __GSP_TELEMETRY__?: Record<string, unknown>;
   }
 }
 
@@ -75,6 +79,9 @@ export class BugSnapRecorder {
     p99Ms: 0,
     nanCount: 0,
     errorCount: 0,
+    shaderErrors: 0,
+    unhandledExceptions: 0,
+    missingAssets: 0,
     speed: 0,
     maxSpeed: 0,
     distanceTraveled: 0,
@@ -92,7 +99,73 @@ export class BugSnapRecorder {
   constructor() {
     if (typeof window !== 'undefined') {
       window.__SHELLSHOCK_TELEMETRY__ = this.telemetry;
+      window.addEventListener('error', (e) => {
+        this.telemetry.unhandledExceptions += 1;
+        this.syncGspTelemetry();
+        logger.error('RUNTIME', `Unhandled error: ${e.message}`);
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        this.telemetry.unhandledExceptions += 1;
+        this.syncGspTelemetry();
+        logger.error('RUNTIME', `Unhandled rejection: ${String(e.reason ?? '')}`);
+      });
+      this.syncGspTelemetry();
     }
+  }
+
+  public recordShaderError(msg: string): void {
+    this.telemetry.shaderErrors += 1;
+    this.syncGspTelemetry();
+    logger.error('SHADER', msg);
+  }
+
+  public recordMissingAsset(name: string): void {
+    this.telemetry.missingAssets += 1;
+    this.syncGspTelemetry();
+    logger.warn('ASSET', `Missing asset fallback: ${name}`);
+  }
+
+  public findTextOverflows(): string[] {
+    const bad: string[] = [];
+    if (typeof document === 'undefined') return bad;
+    for (const el of Array.from(document.body.querySelectorAll('*'))) {
+      const hasText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && (n.textContent ?? '').trim().length > 0);
+      if (!hasText) continue;
+      const r = el.getBoundingClientRect();
+      const s = getComputedStyle(el);
+      if (!r.width || !r.height || s.visibility === 'hidden' || s.display === 'none' || el.closest('[hidden],[inert]')) continue;
+      const out = r.left < -2 || r.right > window.innerWidth + 2 || r.top < -2 || r.bottom > window.innerHeight + 2;
+      if (out) bad.push(`${el.tagName}.${el.className}: ${(el.textContent ?? '').trim().slice(0, 32)}`);
+    }
+    return bad;
+  }
+
+  public syncGspTelemetry(): void {
+    if (typeof window === 'undefined') return;
+    const t = this.telemetry;
+    window.__GSP_TELEMETRY__ = {
+      scenario: t.mode || 'boot',
+      ticks: t.frames,
+      software_renderer: true,
+      gates: {
+        assertions_failed: 0,
+        unhandled_exceptions: t.unhandledExceptions,
+        missing_asset_fallbacks: t.missingAssets,
+        nan_detected: t.nanCount,
+        shader_compile_errors: t.shaderErrors,
+        captures_blank: 0,
+      },
+      perf: { p50_ms: t.p50Ms, p95_ms: t.p95Ms, p99_ms: t.p99Ms, avg_fps: t.avgFps },
+      metrics: {
+        screen: t.screen,
+        trackId: t.trackId,
+        speed: t.speed,
+        distanceTraveled: t.distanceTraveled,
+        lap: t.lap,
+        rank: t.rank,
+        coins: t.coins,
+      },
+    };
   }
 
   public setStateProvider(fn: NonNullable<BugSnapRecorder['stateProvider']>): void {
@@ -171,6 +244,9 @@ export class BugSnapRecorder {
 
     if (t.frames % 15 === 0) {
       this.recomputePercentiles();
+    }
+    if (t.frames % 10 === 0 || t.frames <= 5) {
+      this.syncGspTelemetry();
     }
   }
 

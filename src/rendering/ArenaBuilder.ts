@@ -915,8 +915,8 @@ export function buildArenaScene(themeId: ArenaThemeId = 'cyber_dome'): BuiltAren
   }
 
   const smallPositions: Array<[number, number]> = [
-    [0, -52], [-18, -42], [18, -42], [-28, -22], [0, -24], [28, -22], [-14, -14], [14, -14],
-    [-14, 14], [14, 14], [-28, 22], [0, 24], [28, 22], [-18, 42], [18, 42], [0, 52],
+    [0, -34], [-18, -42], [18, -42], [-28, -22], [0, -24], [28, -22], [-14, -14], [14, -14],
+    [-14, 14], [14, 14], [-28, 22], [0, 24], [28, 22], [-18, 42], [18, 42], [0, 34],
   ];
   const smallPlateGeo = new THREE.CylinderGeometry(1.15, 1.25, 0.1, 6);
   const smallGemGeo = new THREE.OctahedronGeometry(0.42, 0);

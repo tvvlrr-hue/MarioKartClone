@@ -1,8 +1,10 @@
 import { DEFAULT_LOADOUT, Loadout } from '../data/roster';
 import { logger } from '../debug/Logger';
+import { loadVerifiedJson, saveVerifiedJson } from './SafeStorage';
 
 export type GraphicsQuality = 'ultra_fps' | 'low' | 'medium' | 'high';
 export type MultiplayerMode = 'p2p' | 'ws';
+export type ColorblindMode = 'none' | 'deuteranopia' | 'protanopia' | 'tritanopia';
 
 export interface ControlBindings {
   accelerate: string;
@@ -31,6 +33,13 @@ export interface GameSettings {
   haptics: boolean;
   showMinimap: boolean;
   showSpeedometer: boolean;
+  // Accessibility & Comfort (GameStarterPack v2.5 · 08_03)
+  autoAccelerate: boolean;
+  gamepadDeadzone: number;
+  reduceFlashes: boolean;
+  hudScale: number;
+  highContrastHud: boolean;
+  colorblindMode: ColorblindMode;
   controls: ControlBindings;
   multiplayerMode: MultiplayerMode;
   wsServerUrl: string;
@@ -38,6 +47,7 @@ export interface GameSettings {
 }
 
 const STORAGE_KEY = 'shellshock_settings_v1';
+const SETTINGS_SCHEMA = 2;
 
 export const DEFAULT_CONTROLS: ControlBindings = {
   accelerate: 'KeyW',
@@ -66,6 +76,12 @@ export const DEFAULT_SETTINGS: GameSettings = {
   haptics: true,
   showMinimap: true,
   showSpeedometer: true,
+  autoAccelerate: false,
+  gamepadDeadzone: 0.12,
+  reduceFlashes: true,
+  hudScale: 1.0,
+  highContrastHud: false,
+  colorblindMode: 'none',
   controls: { ...DEFAULT_CONTROLS },
   multiplayerMode: 'p2p',
   wsServerUrl: 'ws://localhost:8787',
@@ -86,9 +102,8 @@ export class SettingsStore {
 
   private load(): GameSettings {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return this.cloneDefaults();
-      const parsed = JSON.parse(raw) as Partial<GameSettings>;
+      const { data: parsed } = loadVerifiedJson<Partial<GameSettings>>(STORAGE_KEY, SETTINGS_SCHEMA);
+      if (!parsed) return this.cloneDefaults();
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
@@ -99,6 +114,11 @@ export class SettingsStore {
       logger.warn('STORAGE', 'Could not load settings from localStorage; using defaults', err);
       return this.cloneDefaults();
     }
+  }
+
+  public reload(): void {
+    this.data = this.load();
+    this.emit();
   }
 
   public get(): GameSettings {
@@ -133,11 +153,7 @@ export class SettingsStore {
   }
 
   private save(): void {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.data));
-    } catch (err) {
-      logger.warn('STORAGE', 'Could not persist settings to localStorage', err);
-    }
+    saveVerifiedJson(STORAGE_KEY, SETTINGS_SCHEMA, this.data);
   }
 
   public subscribe(fn: (s: GameSettings) => void): () => void {

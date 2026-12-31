@@ -11,6 +11,7 @@ import { BuiltTrack, buildTrackScene } from '../rendering/TrackBuilder';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
 import { SkidMarkSystem } from '../rendering/SkidMarkSystem';
+import type { NetHealth } from '../net/MultiplayerManager';
 import { WEATHER_CYCLE_ORDER, WeatherMode, WeatherSystem } from '../rendering/WeatherSystem';
 import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
 import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
@@ -58,6 +59,7 @@ export interface RaceConfig {
   onSendNetFinish?: (id: string, timeMs: number, bestLapMs: number) => void;
   onFatalError?: (message: string) => void;
   onProfilerTick?: (dtMs: number, info: ProfilerSampleInfo) => void;
+  getNetHealth?: () => NetHealth;
   botMode?: boolean;
   skipCountdown?: boolean;
   triggerPredator?: boolean;
@@ -151,6 +153,9 @@ export interface HUDState {
   predator: PredatorHUDState | null;
   tipText: string;
   photoMode?: boolean;
+  reduceFlashes?: boolean;
+  inputDevice?: 'keyboard' | 'gamepad';
+  netHealth?: NetHealth;
 }
 
 export class RaceEngine {
@@ -237,6 +242,11 @@ export class RaceEngine {
   private freecamPos = new THREE.Vector3();
   private freecamYaw = 0;
   private freecamPitch = -0.18;
+  private debugGizmoMode = 0; // 0 Off, 1 Spline & Checkpoints, 2 Racer Bounds
+  private debugGizmoGroup: THREE.Group | null = null;
+  private renderViewMode = 0; // 0 Lit, 1 Wireframe, 2 World Normals
+  private normalOverrideMat: THREE.MeshNormalMaterial | null = null;
+  private wireOverrideMat: THREE.MeshBasicMaterial | null = null;
   private photoModeActive = false;
   private stepPaused = false;
   private stepOneTick = false;
@@ -405,7 +415,8 @@ export class RaceEngine {
         this.events.emit('OnKartHit', { racerId: r.id, kind, isLocal: r.isLocal });
         if (r.isLocal) {
           this.audio.playHit();
-          this.hitStopTimer = 0.08;
+          const k = String(kind ?? '').toLowerCase();
+          this.hitStopTimer = k.includes('bomb') || k.includes('blue') || k.includes('light') ? 0.085 : 0.065;
           this.camTrauma = Math.min(1, this.camTrauma + 0.65);
           this.input.pulseHaptics(0.85, 220, r.localPlayerIndex ?? 0);
         }
@@ -641,6 +652,28 @@ export class RaceEngine {
         this.showBanner(this.stepPaused ? '⏸ SIM PAUSED (F10: resume · .: step)' : '▶ SIM RESUMED', '#ffd13b', 1.4);
         this.bannerCompact = true;
       }
+    } else if (e.code === 'F4' && this.freecamActive) {
+      e.preventDefault();
+      const local = this.racers.find((r) => r.isLocal);
+      if (local) {
+        const proj = this.spline.projectPoint(this.freecamPos, local.sampleIdx);
+        local.pos.copy(proj.center).addScaledVector(proj.up, 0.4);
+        local.yaw = Math.atan2(proj.forward.x, proj.forward.z);
+        local.velY = 0;
+        local.speed = 0;
+        local.sampleIdx = proj.sampleIdx;
+        local.s = proj.s;
+        local.lastProjection = proj;
+        this.freecamActive = false;
+        this.showBanner('📍 TELEPORTED TO CROSSHAIR', '#22c55e', 1.6);
+        this.bannerCompact = true;
+      }
+    } else if (e.code === 'F6') {
+      e.preventDefault();
+      this.cycleDebugGizmos();
+    } else if (e.code === 'F7') {
+      e.preventDefault();
+      this.cycleRenderView();
     } else if (e.code === 'Period' && this.stepPaused && this.config.mode !== 'SPLIT') {
       e.preventDefault();
       this.stepOneTick = true;
@@ -650,6 +683,71 @@ export class RaceEngine {
   private onToolKeyUp = (e: KeyboardEvent) => {
     this.toolKeys.delete(e.code);
   };
+
+  private cycleDebugGizmos(): void {
+    this.debugGizmoMode = (this.debugGizmoMode + 1) % 3;
+    if (this.debugGizmoGroup) {
+      this.scene.remove(this.debugGizmoGroup);
+      this.debugGizmoGroup = null;
+    }
+    if (this.debugGizmoMode === 1) {
+      const g = new THREE.Group();
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 120; i++) {
+        pts.push(this.spline.sampleAtS(i / 120).pos.clone().add(new THREE.Vector3(0, 1.2, 0)));
+      }
+      g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x00f5ff })));
+      for (let cp = 0; cp < 4; cp++) {
+        const sm = this.spline.sampleAtS(cp * 0.25);
+        const gate = new THREE.Mesh(
+          new THREE.BoxGeometry(22, 6, 0.8),
+          new THREE.MeshBasicMaterial({ color: 0xfacc15, wireframe: true })
+        );
+        gate.position.copy(sm.pos).add(new THREE.Vector3(0, 3, 0));
+        gate.rotation.y = Math.atan2(sm.forward.x, sm.forward.z);
+        g.add(gate);
+      }
+      this.debugGizmoGroup = g;
+      this.scene.add(g);
+      this.showBanner('GIZMOS: SPLINE & CHECKPOINTS (F6)', '#38bdf8', 1.6);
+      this.bannerCompact = true;
+    } else if (this.debugGizmoMode === 2) {
+      const g = new THREE.Group();
+      const bMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, wireframe: true });
+      for (const r of this.racers) {
+        const box = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.2, 4.4), bMat);
+        box.position.copy(r.pos).add(new THREE.Vector3(0, 1.1, 0));
+        box.rotation.y = r.yaw;
+        g.add(box);
+      }
+      this.debugGizmoGroup = g;
+      this.scene.add(g);
+      this.showBanner('GIZMOS: RACER BOUNDS (F6)', '#22c55e', 1.6);
+      this.bannerCompact = true;
+    } else {
+      this.showBanner('GIZMOS: OFF (F6)', '#94a3b8', 1.2);
+      this.bannerCompact = true;
+    }
+  }
+
+  private cycleRenderView(): void {
+    this.renderViewMode = (this.renderViewMode + 1) % 3;
+    if (this.renderViewMode === 1) {
+      if (!this.wireOverrideMat) this.wireOverrideMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, wireframe: true });
+      this.scene.overrideMaterial = this.wireOverrideMat;
+      this.showBanner('VIEW: WIREFRAME (F7)', '#38bdf8', 1.6);
+      this.bannerCompact = true;
+    } else if (this.renderViewMode === 2) {
+      if (!this.normalOverrideMat) this.normalOverrideMat = new THREE.MeshNormalMaterial();
+      this.scene.overrideMaterial = this.normalOverrideMat;
+      this.showBanner('VIEW: WORLD NORMALS (F7)', '#c084fc', 1.6);
+      this.bannerCompact = true;
+    } else {
+      this.scene.overrideMaterial = null;
+      this.showBanner('VIEW: LIT PBR (F7)', '#22c55e', 1.2);
+      this.bannerCompact = true;
+    }
+  }
 
   private saveCleanPhoto(): void {
     try {
@@ -1186,8 +1284,16 @@ export class RaceEngine {
         r.trailingShield = false;
       }
 
-      stepRacerPhysics(r, inp, this.spline, this.config.cc, dt, this.raceTimeMs, countdownActive, {
-        onHop: (rx) => {
+      stepRacerPhysics(
+        r,
+        inp,
+        this.spline,
+        this.config.cc,
+        dt,
+        this.raceTimeMs,
+        countdownActive,
+        {
+          onHop: (rx) => {
           if (rx.isLocal) {
             this.audio.playHop();
             this.input.pulseHaptics(0.22, 55);
@@ -1261,7 +1367,26 @@ export class RaceEngine {
             });
           }
         },
-      });
+        },
+        { wetness: this.weather?.getWetness() ?? 0, trackTheme: this.spline.track.theme }
+      );
+
+      // Wet road / snow rooster-tail tire spray particles behind fast karts!
+      const wetAmt = this.weather?.getWetness() ?? 0;
+      if ((wetAmt > 0.22 || this.spline.track.theme === 'snow') && r.grounded && Math.abs(r.speed) > 18 && Math.random() < 0.45) {
+        const rightX = Math.cos(r.yaw);
+        const rightZ = -Math.sin(r.yaw);
+        const sprayColor = this.spline.track.theme === 'snow' ? 0xf1f5f9 : 0xbae6fd;
+        for (const side of [-0.9, 0.9]) {
+          this.particles.spawn({
+            pos: new THREE.Vector3(r.pos.x - Math.sin(r.yaw) * 1.5 + rightX * side, r.pos.y + 0.35, r.pos.z - Math.cos(r.yaw) * 1.5 + rightZ * side),
+            color: sprayColor,
+            size: 0.45,
+            maxAge: 0.26,
+            gravity: 6,
+          });
+        }
+      }
     }
 
     // Kart-to-kart collisions (weight-based bump + Starman knockback!)
@@ -1410,7 +1535,10 @@ export class RaceEngine {
             pp.vel.set(fwdX * spd * 0.9 + dx * 4.5, 9 + spd * 0.24, fwdZ * spd * 0.9 + dz * 4.5);
             pp.angVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 10, (Math.random() - 0.5) * 14);
             this.particles.burst(pp.pos, 0xfde047, 5, 7, 0.55);
-            if (r.isLocal) this.audio.playBounce();
+            if (r.isLocal) {
+              this.audio.playBounce();
+              this.hitStopTimer = Math.max(this.hitStopTimer, 0.022);
+            }
             break;
           }
         }
@@ -2203,6 +2331,9 @@ export class RaceEngine {
       predator: predatorHud,
       tipText,
       photoMode: this.photoModeActive,
+      reduceFlashes: s.reduceFlashes,
+      inputDevice: this.input.lastDevice,
+      netHealth: this.config.getNetHealth?.(),
     });
   }
 
@@ -2216,6 +2347,13 @@ export class RaceEngine {
     window.removeEventListener('keydown', this.onToolKeyDown);
     window.removeEventListener('keyup', this.onToolKeyUp);
     document.body.classList.remove('photo-mode');
+    this.scene.overrideMaterial = null;
+    if (this.debugGizmoGroup) {
+      this.scene.remove(this.debugGizmoGroup);
+      this.debugGizmoGroup = null;
+    }
+    this.normalOverrideMat?.dispose();
+    this.wireOverrideMat?.dispose();
     this.audio.stopEngine();
     this.audio.setMusicOverride(null);
     this.audio.setFinalLap(false);

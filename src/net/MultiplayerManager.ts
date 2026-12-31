@@ -86,6 +86,12 @@ type ServerPacket =
   | { type: 'rematch'; state?: LobbyState }
   | { type: 'error'; message: string };
 
+export interface NetHealth {
+  connected: boolean;
+  pingMs: number;
+  linkState: 'good' | 'degraded' | 'frozen';
+}
+
 export interface MultiplayerCallbacks {
   onLobbyChange?: (state: LobbyState | null) => void;
   onStatus?: (status: string, isError?: boolean) => void;
@@ -102,6 +108,7 @@ export interface MultiplayerCallbacks {
   onRemotePlayerLeft?: (id: string, newHostId?: string) => void;
   onHostChanged?: (isHost: boolean) => void;
   onReturnToLobby?: () => void;
+  onNetHealth?: (health: NetHealth) => void;
 }
 
 export const DEFAULT_CLOUDFLARE_ORIGIN = 'https://shellshock-gp.project-json.workers.dev';
@@ -143,6 +150,9 @@ export class MultiplayerManager {
   private manualDisconnect = false;
   private receivedError = false;
   private cb: MultiplayerCallbacks;
+  private lastPingSentMs = 0;
+  private lastRxMs = 0;
+  private pingMs = 0;
 
   public readonly serverOrigin: string;
   public isHost = false;
@@ -267,8 +277,18 @@ export class MultiplayerManager {
 
     ws.addEventListener('message', (ev) => {
       if (this.ws !== ws) return;
+      this.lastRxMs = performance.now();
       const raw = typeof ev.data === 'string' ? ev.data : '';
-      if (!raw || raw === 'PONG') return;
+      if (!raw) return;
+      if (raw === 'PONG') {
+        if (this.lastPingSentMs > 0) {
+          const rtt = Math.max(1, Math.round(this.lastRxMs - this.lastPingSentMs));
+          this.pingMs = this.pingMs > 0 ? Math.round(this.pingMs * 0.65 + rtt * 0.35) : rtt;
+          this.lastPingSentMs = 0;
+          this.cb.onNetHealth?.(this.getNetworkHealth());
+        }
+        return;
+      }
 
       let pkt: ServerPacket;
       try {
@@ -369,15 +389,27 @@ export class MultiplayerManager {
     }
   }
 
+  public getNetworkHealth(): NetHealth {
+    if (!this.connected) {
+      return { connected: false, pingMs: 0, linkState: 'frozen' };
+    }
+    const age = this.lastRxMs > 0 ? performance.now() - this.lastRxMs : 0;
+    const linkState: NetHealth['linkState'] = age > 8000 ? 'frozen' : age > 3000 ? 'degraded' : 'good';
+    return { connected: true, pingMs: this.pingMs, linkState };
+  }
+
   private startKeepalive(): void {
     if (this.keepaliveTimer !== null) window.clearInterval(this.keepaliveTimer);
+    this.lastRxMs = performance.now();
     this.keepaliveTimer = window.setInterval(() => {
       if (this.ws?.readyState === WebSocket.OPEN) {
         try {
+          if (this.lastPingSentMs === 0) this.lastPingSentMs = performance.now();
           this.ws.send('PING');
+          this.cb.onNetHealth?.(this.getNetworkHealth());
         } catch {}
       }
-    }, 20_000);
+    }, 2000);
   }
 
   private clearConnectTimer(): void {

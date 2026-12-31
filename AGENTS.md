@@ -14,7 +14,7 @@
 - **Boost Pad & Glider Ramp Chevrons:** `PlaneGeometry` rotated `-Math.PI / 2` around `X` maps canvas bottom (`V = 0`, `y = 256`) to `+Z` (forward). Draw chevrons pointing **down** on canvas and scroll `offset.y = (time * speed) % 1`.
 - **ExtrudeGeometry Paint:** Use clean metallic clearcoat paint (`color: primary`, no UV-stretched stripe textures). Account for `+bevel` when placing 3D longitudinal hood/deck stripes.
 - **PostFX & Split-Screen:** `PostFXPipeline` (including Stage 8 `DisplayOpticsShader` chromatic aberration + vignette) runs for single-player race views on `medium`/`high` graphics quality; `SPLIT` mode renders directly via dual `setViewport`/`setScissor` passes for crisp top/bottom framing (reusing the single-pass 2048×2048 shadow map).
-- **Canonical Hotkeys (`F1–F10`):** `F1` Dev Sandbox · `F2` Live Profiler · `F3` Detached Freecam · `F8` Bug-Snap + 5s Flight Recorder · `F9` Clean Photo Mode (`Enter` saves PNG) · `F10` Sim Pause / Single-Tick Step (`.` steps) · `` ` `` Diagnostic Log Drawer.
+- **Canonical Hotkeys (`F1–F10`):** `F1` Dev Sandbox · `F2` Live Profiler · `F3` Detached Freecam · `F4` Teleport to Freecam Crosshair · `F6` Debug Gizmos (Spline/Checkpoints/Bounds) · `F7` Render Views (Lit/Wireframe/Normals) · `F8` Bug-Snap + 5s Flight Recorder · `F9` Clean Photo Mode (`Enter` saves PNG) · `F10` Sim Pause / Single-Tick Step (`.` steps) · `` ` `` Diagnostic Log Drawer.
 
 ## 3. Cloudflare Workers + Durable Objects Multiplayer Rules
 - **`RoomDirectoryDO`** (`worker/index.js`): Public room list (`GET /api/rooms`) with SQLite storage (`room_name`, `description`, `max_players`), idempotent `ALTER TABLE` migrations, and 90s TTL pruning.
@@ -30,4 +30,6 @@ node --check worker/index.js
 npm.cmd run build              # Type-check + web bundle (dist/)
 npm.cmd run build:standalone   # Single-file release/ShellshockGP.html (publicDir: false)
 npx.cmd wrangler deploy        # Deploy Worker + Durable Objects + dist/ (including /audio/*)
+npm.cmd run qa:gate            # Headless Chrome + tools/image_checks.py + tools/verify_gate.py
+python tools/gsp_git.py checkpoint <name>  # Safe side-checkpoint (never git reset --hard)
 ```

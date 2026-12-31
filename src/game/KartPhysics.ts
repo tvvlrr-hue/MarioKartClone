@@ -250,7 +250,8 @@ export function stepRacerPhysics(
   dt: number,
   raceTimeMs: number,
   countdownActive: boolean,
-  cb?: PhysicsCallbacks
+  cb?: PhysicsCallbacks,
+  env?: { wetness?: number; trackTheme?: string }
 ): void {
   // Decay timers
   if (r.invulnTimer > 0) r.invulnTimer = Math.max(0, r.invulnTimer - dt);
@@ -304,14 +305,16 @@ export function stepRacerPhysics(
     return;
   }
 
-  // Compute physical limits from combo stats + CC
+  // Compute physical limits from combo stats + CC + surface wetness grip (CONTRACTS.json -> surface_mu)
   const ccMult = CC_MULTIPLIERS[cc];
+  const wetness = env?.wetness ?? 0;
+  const gripMult = env?.trackTheme === 'snow' ? 0.80 : wetness > 0.30 ? 0.84 : wetness > 0.05 ? 0.91 : 1.0;
   const baseMaxSpeed = (44 + (r.stats.speed - 5) * 1.55) * ccMult;
   const coinBonus = 1 + Math.min(10, r.coins) * 0.012;
-  const accelRate = (26 + (r.stats.acceleration - 5) * 2.1) * ccMult;
-  const handlingRate = 1.75 + (r.stats.handling - 5) * 0.11;
+  const accelRate = (26 + (r.stats.acceleration - 5) * 2.1) * ccMult * (0.9 + 0.1 * gripMult);
+  const handlingRate = (1.75 + (r.stats.handling - 5) * 0.11) * (0.84 + 0.16 * gripMult);
   const offroadPenalty = 0.56 + (r.stats.traction - 5) * 0.032; // higher traction loses less speed
-  const miniTurboRate = 0.85 + (r.stats.miniTurbo - 5) * 0.08;
+  const miniTurboRate = (0.85 + (r.stats.miniTurbo - 5) * 0.08) * (1 + (1 - gripMult) * 0.45);
 
   const isStar = r.starTimer > 0;
   const isBullet = r.bulletBillTimer > 0;
@@ -408,7 +411,8 @@ export function stepRacerPhysics(
     }
   } else if (input.brake > 0.05) {
     if (r.speed > 1) {
-      r.speed = Math.max(0, r.speed - 48 * input.brake * dt);
+      const brakeDecel = 48 * (gripMult < 0.9 ? 0.78 : 1.0);
+      r.speed = Math.max(0, r.speed - brakeDecel * input.brake * dt);
     } else {
       r.speed = Math.max(-18 * ccMult, r.speed - 22 * input.brake * dt);
     }

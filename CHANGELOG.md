@@ -1,5 +1,16 @@
 # Changelog — SHELLSHOCK GP
 
+## v3.1.0 — GameStarterPack v2.5 Systems Upgrade (2026-12-30)
+- **Crash-Safe Checksummed Saves & Profile Backup (`src/storage/SafeStorage.ts`, `SettingsStore.ts`, `LeaderboardStore.ts`):** `GMSV` save envelope with FNV-1a integrity verification, automatic `${key}__bak` rollback recovery on corruption, seamless legacy save migration, and one-click JSON **Export / Import Backup** in Settings.
+- **Career Progression & Cup Trophies (`src/storage/CareerStore.ts`, `MenusUI.ts`):** Persistent XP, 6 rank tiers (`ROOKIE` → `LEGEND`), cumulative coins, race wins, Grand Prix cup trophies (`GOLD` / `SILVER` / `BRONZE`), and Turbo Strike soccer goals/wins shown in the Main Menu pill and Records header.
+- **Accessibility, Comfort & Precision Input (`InputManager.ts`, `MenusUI.ts`, `ArenaEngine.ts`, `main.css`):**
+  - Smooth **radial stick deadzone** (`applyRadialDeadzone`, adjustable `5%–28%`), **Auto-Accelerate**, **Reduce Flashes (≤3/s)** ON by default (clamps lightning strobe opacity in `HUD.ts`), **High-Contrast HUD**, **HUD Scale (`90%–135%`)**, and **Daltonization Colorblind Modes** (`Deuteranopia / Protanopia / Tritanopia`).
+  - **Turbo Strike Soccer** gains `100ms` **coyote time**, `130ms` **jump buffer**, device-adaptive HUD hints, and nudged kickoff-lane boost pads (`[0, ±34]`).
+- **Surface Wetness Grip, Tire Spray & Tiered Hit-Stop (`KartPhysics.ts`, `RaceEngine.ts`):** Wetness/snow friction scaling from `CONTRACTS.json -> surface_mu`, wet-road/snow rooster-tail spray particles, and tiered hit-stop (`22ms` prop smash, `65ms` standard hit, `85ms` heavy blast).
+- **Web Audio Master Limiter & 32-Voice Cap (`src/audio/AudioEngine.ts`):** Dynamics compressor limiter (`-6 dB`, `20:1`) + `0.68` trim stage, hard `32`-voice SFX cap with priority preservation, and perceptual squared slider gain curves.
+- **Live Multiplayer RTT Ping & Link Health (`MultiplayerManager.ts`, `HUD.ts`, `ArenaHUD.ts`):** 2-second `PING`/`PONG` RTT measurement with smoothed ping badge (`● 24ms` / `⚠ DEGRADED` / `✖ LINK LOST`) in both Race and Soccer HUDs.
+- **Canonical Dev Tools & Deterministic QA Gate (`RaceEngine.ts`, `tools/`, `scripts/qa_verify.mjs`):** Added `F4` (teleport to freecam crosshair), `F6` (cycle spline/checkpoint & racer bounds gizmos), `F7` (cycle Lit / Wireframe / World Normals render views), `WebGLUtils` shader-error hook, `window.__GSP_TELEMETRY__`, extracted `gsp_git.py` / `verify_gate.py` / `image_checks.py` / `CONTRACTS.json`, and `npm.cmd run qa:gate`.
+
 ## v3.0.0 — Photoreal Overhaul, Translucent Rainbow Road, Online Soccer & Tabbed Menu (2026-12-30)
 - **Translucent Crystal Rainbow Road:** Replaced opaque neon blowout with jewel-toned translucent crystal glass (`MeshPhysicalMaterial`, `opacity: 0.54`, `depthWrite: false`, no opaque underside slab) so stars, nebula, and ringed planets shine straight through the track.
 - **100% Map-Wide Wind & Physics Asset Overhaul:**

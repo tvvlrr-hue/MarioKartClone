@@ -17,6 +17,14 @@ export interface RacerInput {
 const DRIFT_BUFFER_MS = 140;
 const ITEM_BUFFER_MS = 120;
 
+export function applyRadialDeadzone(x: number, y: number, deadzone = 0.12): [number, number] {
+  const dz = Math.max(0.02, Math.min(0.45, deadzone));
+  const mag = Math.hypot(x, y);
+  if (mag <= dz) return [0, 0];
+  const scaled = Math.min(1, (mag - dz) / (1 - dz));
+  return [(x / mag) * scaled, (y / mag) * scaled];
+}
+
 export class InputManager {
   private keys = new Set<string>();
   private justPressed = new Set<string>();
@@ -26,6 +34,7 @@ export class InputManager {
   private prevItemHeld = false;
   private prevP2ItemHeld = false;
   private settings: SettingsStore;
+  public lastDevice: 'keyboard' | 'gamepad' = 'keyboard';
 
   constructor(settings: SettingsStore) {
     this.settings = settings;
@@ -46,6 +55,7 @@ export class InputManager {
       this.justPressed.add(e.code);
     }
     this.keys.add(e.code);
+    this.lastDevice = 'keyboard';
   };
 
   private onKeyUp = (e: KeyboardEvent) => {
@@ -77,7 +87,12 @@ export class InputManager {
 
   private pollGamepad(padIdx: number) {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = pads[padIdx];
+    let pad = pads[padIdx];
+    if (!pad && padIdx === 0) {
+      for (const p of pads) {
+        if (p && p.connected) { pad = p; break; }
+      }
+    }
     if (!pad) return null;
 
     let set = this.prevGamepadButtons.get(padIdx);
@@ -92,21 +107,24 @@ export class InputManager {
       return pressed && !prev;
     };
 
-    const dead = (v: number) => (Math.abs(v) < 0.16 ? 0 : v);
-    const stickX = dead(pad.axes[0] ?? 0);
+    const [stickX] = applyRadialDeadzone(pad.axes[0] ?? 0, pad.axes[1] ?? 0, this.settings.get().gamepadDeadzone);
     let steer = stickX !== 0 ? -stickX : 0;
     if (pad.buttons[14]?.pressed) steer = 1;
     if (pad.buttons[15]?.pressed) steer = -1;
 
     const rt = pad.buttons[7]?.value ?? 0;
     const lt = pad.buttons[6]?.value ?? 0;
-    const throttle = Math.max(pad.buttons[0]?.pressed ? 1 : 0, rt > 0.1 ? rt : 0);
-    const brake = Math.max(pad.buttons[1]?.pressed ? 1 : 0, lt > 0.1 ? lt : 0);
+    const throttle = Math.max(pad.buttons[0]?.pressed ? 1 : 0, rt > 0.08 ? rt : 0);
+    const brake = Math.max(pad.buttons[1]?.pressed ? 1 : 0, lt > 0.08 ? lt : 0);
 
     const rb = Boolean(pad.buttons[5]?.pressed);
     const lb = Boolean(pad.buttons[4]?.pressed);
     const xBtn = Boolean(pad.buttons[2]?.pressed || pad.buttons[3]?.pressed);
     const startBtn = Boolean(pad.buttons[9]?.pressed);
+
+    if (steer !== 0 || throttle > 0 || brake > 0 || rb || lb || xBtn || startBtn) {
+      this.lastDevice = 'gamepad';
+    }
 
     return {
       throttle,
@@ -152,6 +170,10 @@ export class InputManager {
       if (gp.itemJustPressed) rawItemJust = true;
       if (gp.lookBack) lookBack = true;
       if (gp.pauseJustPressed) pauseJustPressed = true;
+    }
+
+    if (this.settings.get().autoAccelerate && brake < 0.08) {
+      throttle = Math.max(throttle, 1);
     }
 
     const itemJustReleased = this.prevItemHeld && !itemHeld;

@@ -20,7 +20,8 @@ import {
   buildArenaScene,
   getArenaTheme,
 } from '../rendering/ArenaBuilder';
-import type { NetArenaCarState, NetArenaState } from '../net/MultiplayerManager';
+import type { NetArenaCarState, NetArenaState, NetHealth } from '../net/MultiplayerManager';
+import { applyRadialDeadzone } from './InputManager';
 import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
 import { PostFXPipeline } from '../rendering/PostFX';
@@ -177,6 +178,7 @@ export interface ArenaConfig {
   online?: ArenaOnlineConfig;
   botMode?: boolean;
   skipCountdown?: boolean;
+  getNetHealth?: () => NetHealth;
   onHUDUpdate?: (hud: ArenaHUDState) => void;
   onMatchEnd?: (result: ArenaMatchResult) => void;
   onFatalError?: (msg: string) => void;
@@ -207,6 +209,8 @@ export interface ArenaHUDState {
   paused: boolean;
   freePlay: boolean;
   themeName?: string;
+  inputDevice?: 'keyboard' | 'gamepad';
+  netHealth?: NetHealth;
 }
 
 interface ArenaCar {
@@ -226,6 +230,8 @@ interface ArenaCar {
   pitch: number;
   roll: number;
   grounded: boolean;
+  coyoteTimer: number;
+  jumpBufferTimer: number;
   jumpsLeft: number;
   airTime: number;
   flipTimer: number;
@@ -308,6 +314,7 @@ export class ArenaEngine {
   private rmbBoost = false;
   private prevGpButtons = new Set<number>();
   private gpInput = { throttle: 0, brake: 0, steer: 0, pitch: 0, boostHeld: false, powerslide: false };
+  private lastDevice: 'keyboard' | 'gamepad' = 'keyboard';
 
   private running = false;
   private rafId: number | null = null;
@@ -493,6 +500,8 @@ export class ArenaEngine {
         pitch: 0,
         roll: 0,
         grounded: true,
+        coyoteTimer: 0,
+        jumpBufferTimer: 0,
         jumpsLeft: 2,
         airTime: 0,
         flipTimer: 0,
@@ -594,6 +603,7 @@ export class ArenaEngine {
     if (e.code === 'Space' && !this.keys.has('Space')) {
       this.jumpQueued = true;
     }
+    this.lastDevice = 'keyboard';
     if ((e.code === 'KeyC' || e.code === 'Tab') && !this.keys.has(e.code)) {
       this.ballCam = !this.ballCam;
       this.audio.playUI('click');
@@ -669,9 +679,7 @@ export class ArenaEngine {
       return pressed && !prev;
     };
 
-    const dead = (v: number) => (Math.abs(v) < 0.15 ? 0 : v);
-    const stickX = dead(pad.axes[0] ?? 0);
-    const stickY = dead(pad.axes[1] ?? 0);
+    const [stickX, stickY] = applyRadialDeadzone(pad.axes[0] ?? 0, pad.axes[1] ?? 0, this.settings.get().gamepadDeadzone);
 
     let steer = stickX !== 0 ? -stickX : 0;
     if (pad.buttons[14]?.pressed) steer = 1;
@@ -688,6 +696,10 @@ export class ArenaEngine {
     const ltBtn = pad.buttons[6];
     const ltVal = ltBtn?.value ?? 0;
     const brake = ltVal > 0.08 ? ltVal : ltBtn?.pressed ? 1 : 0;
+
+    if (steer !== 0 || pitch !== 0 || throttle > 0 || brake > 0 || pad.buttons.some((b) => b?.pressed)) {
+      this.lastDevice = 'gamepad';
+    }
 
     const aPressed = Boolean(pad.buttons[0]?.pressed); // Jump / Flip
     const bPressed = Boolean(pad.buttons[1]?.pressed); // Boost
@@ -862,8 +874,11 @@ export class ArenaEngine {
     const kbBoost = this.rmbBoost || k.has('KeyE') || k.has('KeyX') || k.has('Enter');
     const kbPowerslide = k.has('ShiftLeft') || k.has('ShiftRight');
 
-    const throttle = Math.max(kbThrottle, this.gpInput.throttle);
+    let throttle = Math.max(kbThrottle, this.gpInput.throttle);
     const brake = Math.max(kbBrake, this.gpInput.brake);
+    if (this.settings.get().autoAccelerate && brake < 0.08) {
+      throttle = Math.max(throttle, 1);
+    }
     const steer = this.gpInput.steer !== 0 ? this.gpInput.steer : kbSteer;
     const pitchInput = this.gpInput.pitch !== 0 ? this.gpInput.pitch : kbThrottle - kbBrake;
     const boostHeld = kbBoost || this.gpInput.boostHeld;
@@ -1157,15 +1172,24 @@ export class ArenaEngine {
       car.vel.setLength(maxSpd);
     }
 
-    // Jump & Double-Jump / Directional Dodge-Flip!
-    if (inp.jumpJust) {
-      if (car.grounded) {
+    // Jump buffer (130ms) + Coyote time (100ms) for snappy Rocket League ground hops & flips!
+    if (car.grounded) car.coyoteTimer = 0.10;
+    else car.coyoteTimer = Math.max(0, car.coyoteTimer - dt);
+
+    if (inp.jumpJust) car.jumpBufferTimer = 0.13;
+    else car.jumpBufferTimer = Math.max(0, car.jumpBufferTimer - dt);
+
+    if (car.jumpBufferTimer > 0) {
+      if (car.grounded || car.coyoteTimer > 0) {
         car.vel.y = 18.5;
         car.grounded = false;
+        car.coyoteTimer = 0;
+        car.jumpBufferTimer = 0;
         car.jumpsLeft = 1;
         car.airTime = 0;
         if (car.isLocal) this.audio.playHop();
       } else if (car.jumpsLeft > 0 && car.airTime < 1.45) {
+        car.jumpBufferTimer = 0;
         car.jumpsLeft = 0;
         const hasDir = Math.abs(inp.pitchInput) > 0.1 || Math.abs(inp.steer) > 0.1;
         if (hasDir) {
@@ -1651,6 +1675,8 @@ export class ArenaEngine {
       paused: this.paused,
       freePlay: this.config.teamSize === 0,
       themeName: `${this.arena.theme.icon} ${this.arena.theme.name}`,
+      inputDevice: this.lastDevice,
+      netHealth: this.config.getNetHealth?.(),
     });
   }
 

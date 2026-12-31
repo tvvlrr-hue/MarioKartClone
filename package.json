@@ -1,6 +1,6 @@
 {
   "name": "shellshock-gp",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "SHELLSHOCK GP — Polished 3D Arcade Kart Racing with online multiplayer, 10 characters x 3 skins, 10 karts, 10 wheels, 10 gliders, synthesized music, leaderboards, and single-file download.",
   "private": true,
   "type": "module",
@@ -10,7 +10,8 @@
     "build:standalone": "tsc --noEmit && vite build --config vite.standalone.config.ts",
     "preview": "vite preview",
     "server": "node server/server.mjs",
-    "deploy:cf": "npx wrangler deploy"
+    "deploy:cf": "npx wrangler deploy",
+    "qa:gate": "node scripts/qa_verify.mjs"
   },
   "dependencies": {
     "three": "^0.172.0"

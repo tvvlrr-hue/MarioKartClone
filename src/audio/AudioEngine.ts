@@ -469,6 +469,10 @@ export class AudioEngine {
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private limiter: DynamicsCompressorNode | null = null;
+  private outputTrim: GainNode | null = null;
+  private activeVoices = 0;
+  private readonly maxVoices = 32;
 
   private masterVolume = 0.8;
   private musicVolume = 0.65;
@@ -527,10 +531,20 @@ export class AudioEngine {
       this.masterGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
+      this.limiter = this.ctx.createDynamicsCompressor();
+      this.limiter.threshold.value = -6;
+      this.limiter.knee.value = 0;
+      this.limiter.ratio.value = 20;
+      this.limiter.attack.value = 0.002;
+      this.limiter.release.value = 0.12;
+      this.outputTrim = this.ctx.createGain();
+      this.outputTrim.gain.value = 0.68;
 
       this.musicGain.connect(this.masterGain);
       this.sfxGain.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+      this.masterGain.connect(this.limiter);
+      this.limiter.connect(this.outputTrim);
+      this.outputTrim.connect(this.ctx.destination);
 
       this.createNoiseBuffer();
       this.applyVolumes();
@@ -566,13 +580,15 @@ export class AudioEngine {
 
   private targetMusicElementVolume(): number {
     if (this.muted) return 0;
-    return Math.max(0, Math.min(1, this.masterVolume * this.musicVolume * this.duckFactor));
+    const m = this.masterVolume * this.masterVolume;
+    const mu = this.musicVolume * this.musicVolume;
+    return Math.max(0, Math.min(1, m * mu * this.duckFactor));
   }
 
   public duckMusic(factor = 0.52, durationMs = 650): void {
     this.duckFactor = Math.min(this.duckFactor, Math.max(0.15, Math.min(1, factor)));
     if (this.ctx && this.musicGain) {
-      this.musicGain.gain.setTargetAtTime(this.musicVolume * this.duckFactor, this.ctx.currentTime, 0.025);
+      this.musicGain.gain.setTargetAtTime(this.musicVolume * this.musicVolume * this.duckFactor, this.ctx.currentTime, 0.025);
     }
     this.smoothMusicElementVolume();
     if (this.duckTimer !== null) window.clearTimeout(this.duckTimer);
@@ -580,7 +596,7 @@ export class AudioEngine {
       this.duckTimer = null;
       this.duckFactor = 1.0;
       if (this.ctx && this.musicGain) {
-        this.musicGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.14);
+        this.musicGain.gain.setTargetAtTime(this.musicVolume * this.musicVolume, this.ctx.currentTime, 0.14);
       }
       this.smoothMusicElementVolume();
     }, durationMs);
@@ -589,9 +605,12 @@ export class AudioEngine {
   private applyVolumes(): void {
     if (this.ctx && this.masterGain && this.musicGain && this.sfxGain) {
       const now = this.ctx.currentTime;
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.masterVolume, now, 0.03);
-      this.musicGain.gain.setTargetAtTime(this.musicVolume * this.duckFactor, now, 0.03);
-      this.sfxGain.gain.setTargetAtTime(this.sfxVolume, now, 0.03);
+      const m = this.muted ? 0 : this.masterVolume * this.masterVolume;
+      const mu = this.musicVolume * this.musicVolume * this.duckFactor;
+      const sx = this.sfxVolume * this.sfxVolume;
+      this.masterGain.gain.setTargetAtTime(m, now, 0.03);
+      this.musicGain.gain.setTargetAtTime(mu, now, 0.03);
+      this.sfxGain.gain.setTargetAtTime(sx, now, 0.03);
     }
     this.smoothMusicElementVolume();
   }
@@ -679,6 +698,8 @@ export class AudioEngine {
 
   private playSfxBuffer(id: SfxId, opts: SfxPlayOptions = {}): boolean {
     if (!this.ctx || !this.sfxGain) return false;
+    const isPriority = id === 'countdown' || id === 'go' || id === 'finish' || id === 'finish_win' || id === 'goal';
+    if (this.activeVoices >= this.maxVoices && !isPriority) return false;
     const buffer = this.sfxBuffers.get(id);
     if (!buffer) return false;
 
@@ -697,6 +718,13 @@ export class AudioEngine {
 
     src.connect(gain);
     gain.connect(this.sfxGain);
+
+    this.activeVoices += 1;
+    src.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      src.disconnect();
+      gain.disconnect();
+    };
 
     const naturalDur = buffer.duration / finalRate;
     const maxDur = opts.maxDuration;
