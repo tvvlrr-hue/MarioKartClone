@@ -34,9 +34,13 @@ export class HUD {
   private flashEl: HTMLDivElement;
   private boostLinesEl: HTMLDivElement;
   private predatorEl: HTMLDivElement;
+  private mirrorFrameEl: HTMLDivElement;
+  private splitDividerEl: HTMLDivElement;
+  private p2El: HTMLDivElement;
   private pauseModal: HTMLDivElement;
   private actions: HUDActions;
   private rouletteIdx = 0;
+  private lastRank = -1;
 
   constructor(actions: HUDActions) {
     this.actions = actions;
@@ -46,6 +50,9 @@ export class HUD {
     this.el.innerHTML = `
       <div class="hud-boost-lines" style="display:none"></div>
       <div class="hud-predator" style="display:none"></div>
+      <div class="hud-mirror-frame" style="display:none">REAR VIEW · M</div>
+      <div class="hud-split-divider" style="display:none"></div>
+      <div class="hud-p2-overlay" style="display:none"></div>
       <div class="hud-ink" style="opacity:0"></div>
       <div class="hud-flash" style="opacity:0"></div>
       <div class="hud-item-box" data-ref="item"></div>
@@ -88,6 +95,9 @@ export class HUD {
     this.flashEl = this.el.querySelector('.hud-flash')!;
     this.boostLinesEl = this.el.querySelector('.hud-boost-lines')!;
     this.predatorEl = this.el.querySelector('.hud-predator')!;
+    this.mirrorFrameEl = this.el.querySelector('.hud-mirror-frame')!;
+    this.splitDividerEl = this.el.querySelector('.hud-split-divider')!;
+    this.p2El = this.el.querySelector('.hud-p2-overlay')!;
     this.pauseModal = this.el.querySelector('.pause-modal')!;
 
     this.pauseModal.querySelector('[data-act="resume"]')!.addEventListener('click', () => this.actions.onResume());
@@ -99,6 +109,32 @@ export class HUD {
   public update(h: HUDState): void {
     const local = h.local;
     this.posEl.innerHTML = `${local.rank}<sup>${ordinalSuffix(local.rank)}</sup>`;
+    if (local.rank !== this.lastRank) {
+      this.lastRank = local.rank;
+      this.posEl.classList.remove('rank-pulse');
+      void this.posEl.offsetWidth;
+      this.posEl.classList.add('rank-pulse');
+    }
+
+    this.mirrorFrameEl.style.display = h.mirrorEnabled ? 'flex' : 'none';
+    if (h.splitScreen && h.local2) {
+      this.splitDividerEl.style.display = 'block';
+      this.p2El.style.display = 'block';
+      this.posEl.style.bottom = 'calc(50% + 14px)';
+      this.posEl.style.fontSize = '54px';
+      const l2 = h.local2;
+      const p2Lap = Math.min(h.track.laps, l2.lap + 1);
+      const p2Item = l2.heldItem ? ITEMS[l2.heldItem].icon : '';
+      this.p2El.innerHTML = `
+        <div class="p2-badge">P2 · ${l2.rank}<sup>${ordinalSuffix(l2.rank)}</sup></div>
+        <div class="p2-stats">LAP ${p2Lap}/${h.track.laps} · 🪙 ${l2.coins} · ${h.speedKmh2 ?? 0} KM/H ${p2Item ? `· ${p2Item}` : ''}</div>
+      `;
+    } else {
+      this.splitDividerEl.style.display = 'none';
+      this.p2El.style.display = 'none';
+      this.posEl.style.bottom = '';
+      this.posEl.style.fontSize = '';
+    }
 
     // Item box
     if (local.rouletteTimer > 0) {

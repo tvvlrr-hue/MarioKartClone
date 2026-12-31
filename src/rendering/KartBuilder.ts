@@ -36,6 +36,10 @@ export interface BuiltKart {
   setWheelAnim: (steerRad: number, spinDeltaRad: number) => void;
   setHeldTrailItem: (itemId: string | null) => void;
   setTeamRingColor: (colorHex: number | null) => void;
+  setBulletBillEffect: (active: boolean, time: number) => void;
+  setOrbitItems: (kind: 'triple_shells' | 'triple_mines' | null, count: number, time: number) => void;
+  setAntiGrav: (amt: number) => void;
+  setRescueDrone: (active: boolean, time: number) => void;
 }
 
 function paintMat(
@@ -2073,6 +2077,137 @@ export function buildKartMesh(loadout: Loadout): BuiltKart {
     driverGroup.rotation.z = -steerRad * (isBike ? 0.45 : 0.25);
   };
 
+  // ===== Bullet Bill Rocket Transformation Mesh =====
+  const bulletGroup = new THREE.Group();
+  bulletGroup.visible = false;
+  const bbBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.15, 1.08, 2.9, 18),
+    stdMat('#111827', 0.18, 0.72)
+  );
+  bbBody.rotation.x = Math.PI / 2;
+  bbBody.position.y = 1.05;
+  const bbNose = new THREE.Mesh(
+    new THREE.SphereGeometry(1.15, 18, 14),
+    stdMat('#111827', 0.18, 0.72)
+  );
+  bbNose.position.set(0, 1.05, 1.45);
+  const bbBand = new THREE.Mesh(
+    new THREE.TorusGeometry(1.14, 0.12, 8, 24),
+    stdMat('#ef4444', 0.2, 0.4, '#ef4444', 1.4)
+  );
+  bbBand.position.set(0, 1.05, -1.1);
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(
+      new THREE.SphereGeometry(0.28, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    eye.scale.set(0.75, 0.85, 0.45);
+    eye.position.set(side * 0.68, 1.25, 2.28);
+    bulletGroup.add(eye);
+  }
+  const bbFlame = new THREE.Mesh(
+    new THREE.ConeGeometry(0.92, 3.0, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff6b00, transparent: true, opacity: 0.9 })
+  );
+  bbFlame.rotation.x = -Math.PI / 2;
+  bbFlame.position.set(0, 1.05, -2.9);
+  bulletGroup.add(bbBody, bbNose, bbBand, bbFlame);
+  root.add(bulletGroup);
+
+  const setBulletBillEffect = (active: boolean, time: number) => {
+    bulletGroup.visible = active;
+    bodyPivot.visible = !active;
+    if (active) {
+      bbFlame.scale.set(1, 0.85 + Math.sin(time * 36) * 0.25, 1);
+      bulletGroup.rotation.z = Math.sin(time * 14) * 0.05;
+    }
+  };
+
+  // ===== Orbiting Triple Rockets / Triple Mines Cluster =====
+  const orbitGroup = new THREE.Group();
+  root.add(orbitGroup);
+  let lastOrbitKind: 'triple_shells' | 'triple_mines' | null = null;
+  let lastOrbitCount = 0;
+
+  const setOrbitItems = (kind: 'triple_shells' | 'triple_mines' | null, count: number, time: number) => {
+    const clamped = kind ? Math.max(0, Math.min(3, count)) : 0;
+    if (kind !== lastOrbitKind || clamped !== lastOrbitCount) {
+      while (orbitGroup.children.length > 0) orbitGroup.remove(orbitGroup.children[0]);
+      lastOrbitKind = kind;
+      lastOrbitCount = clamped;
+      for (let i = 0; i < clamped; i++) {
+        const g = new THREE.Group();
+        if (kind === 'triple_mines') {
+          const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.54, 0.2, 12), stdMat('#334155', 0.35, 0.72));
+          const led = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), stdMat('#ef4444', 0.1, 0.2, '#ff2222', 1.65));
+          led.position.y = 0.18;
+          g.add(disc, led);
+        } else {
+          const body = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.95, 10), stdMat('#e2e8f0', 0.25, 0.75));
+          body.rotation.x = Math.PI / 2;
+          const tip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.48, 10), stdMat('#22c55e', 0.2, 0.4, '#22c55e', 1.25));
+          tip.rotation.x = Math.PI / 2;
+          tip.position.z = 0.7;
+          g.add(body, tip);
+        }
+        orbitGroup.add(g);
+      }
+    }
+    for (let i = 0; i < orbitGroup.children.length; i++) {
+      const ang = time * 3.4 + (i / orbitGroup.children.length) * Math.PI * 2;
+      const item = orbitGroup.children[i];
+      item.position.set(Math.sin(ang) * 2.4, 0.95 + Math.sin(time * 5 + i) * 0.12, Math.cos(ang) * 2.4);
+      item.rotation.y = ang + Math.PI * 0.5;
+    }
+  };
+
+  // ===== Anti-Gravity Cyan Hover-Wheel Glow Rings =====
+  const agRings: THREE.Mesh[] = [];
+  for (const wm of allWheelMeshes) {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.46, 0.045, 8, 20),
+      new THREE.MeshBasicMaterial({ color: 0x00f5ff, transparent: true, opacity: 0 })
+    );
+    ring.rotation.y = Math.PI / 2;
+    wm.add(ring);
+    agRings.push(ring);
+  }
+  const setAntiGrav = (amt: number) => {
+    const c = Math.max(0, Math.min(1, amt));
+    for (const r of agRings) {
+      r.visible = c > 0.04;
+      (r.material as THREE.MeshBasicMaterial).opacity = c * 0.85;
+    }
+    for (const p of frontWheelPivots) {
+      p.rotation.z = c * 0.72 * (p.position.x >= 0 ? 1 : -1);
+    }
+  };
+
+  // ===== Lakitu-Style Rescue Quad-Drone (during out-of-bounds respawn) =====
+  const droneGroup = new THREE.Group();
+  droneGroup.visible = false;
+  const droneCore = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.42, 1.1), stdMat('#facc15', 0.28, 0.55));
+  droneCore.position.y = 4.6;
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.75, 4.2, 10, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, side: THREE.DoubleSide })
+  );
+  beam.position.y = 2.5;
+  droneGroup.add(droneCore, beam);
+  for (const [rx, rz] of [[-0.75, -0.75], [0.75, -0.75], [-0.75, 0.75], [0.75, 0.75]]) {
+    const rotor = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.06, 10), new THREE.MeshBasicMaterial({ color: 0x00f5ff }));
+    rotor.position.set(rx, 4.86, rz);
+    droneGroup.add(rotor);
+  }
+  root.add(droneGroup);
+  const setRescueDrone = (active: boolean, time: number) => {
+    droneGroup.visible = active;
+    if (active) {
+      droneGroup.position.y = Math.sin(time * 8) * 0.2;
+      droneCore.rotation.y = Math.sin(time * 3) * 0.12;
+    }
+  };
+
   return {
     root,
     bodyPivot,
@@ -2093,5 +2228,9 @@ export function buildKartMesh(loadout: Loadout): BuiltKart {
     setWheelAnim,
     setHeldTrailItem,
     setTeamRingColor,
+    setBulletBillEffect,
+    setOrbitItems,
+    setAntiGrav,
+    setRescueDrone,
   };
 }

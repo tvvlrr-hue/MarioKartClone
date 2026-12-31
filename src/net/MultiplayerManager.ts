@@ -21,6 +21,8 @@ export interface AIRacerSlot {
 export interface PublicRoomSummary {
   roomCode: string;
   hostName: string;
+  roomName: string;
+  description: string;
   trackId: string;
   cc: CCClass;
   playerCount: number;
@@ -30,6 +32,9 @@ export interface PublicRoomSummary {
 
 export interface LobbyState {
   roomCode: string;
+  roomName: string;
+  description: string;
+  maxPlayers: number;
   trackId: string;
   cc: CCClass;
   fillAI: boolean;
@@ -141,19 +146,28 @@ export class MultiplayerManager {
   public hostRoom(
     name: string,
     loadout: Loadout,
-    trackId = 'sunburst',
-    cc: CCClass = 150,
-    isPublic = true
+    opts: {
+      trackId?: string;
+      cc?: CCClass;
+      isPublic?: boolean;
+      fillAI?: boolean;
+      roomName?: string;
+      description?: string;
+      maxPlayers?: number;
+    } = {}
   ): void {
     const code = generateRoomCode();
     this.connectRoom(code, {
       create: true,
       name,
       loadout,
-      trackId,
-      cc,
-      fillAI: true,
-      isPublic,
+      trackId: opts.trackId ?? 'sunburst',
+      cc: opts.cc ?? 150,
+      fillAI: opts.fillAI ?? true,
+      isPublic: opts.isPublic ?? true,
+      roomName: opts.roomName ?? '',
+      description: opts.description ?? '',
+      maxPlayers: opts.maxPlayers ?? 8,
     });
   }
 
@@ -180,6 +194,9 @@ export class MultiplayerManager {
       cc?: CCClass;
       fillAI?: boolean;
       isPublic?: boolean;
+      roomName?: string;
+      description?: string;
+      maxPlayers?: number;
     }
   ): void {
     this.disconnect();
@@ -341,7 +358,7 @@ export class MultiplayerManager {
   }
 
   public updateLobbySettings(
-    patch: Partial<Pick<LobbyState, 'trackId' | 'cc' | 'fillAI' | 'isPublic'>>
+    patch: Partial<Pick<LobbyState, 'trackId' | 'cc' | 'fillAI' | 'isPublic' | 'roomName' | 'description' | 'maxPlayers'>>
   ): void {
     if (!this.isHost || !this.lobby) return;
     this.sendRaw({ type: 'settings', ...patch });

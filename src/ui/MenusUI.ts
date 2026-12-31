@@ -7,12 +7,22 @@ import { RaceResultSummary } from '../game/RaceEngine';
 import { ArenaDifficulty, ArenaMatchResult } from '../game/ArenaEngine';
 import { renderTrackPreviewCanvas } from './TrackPreview';
 
+function escHtml(raw: string): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function buildMainMenuEl(opts: {
   playerName: string;
   charName: string;
   skinName: string;
   kartName: string;
-  onMode: (mode: 'GP' | 'VS' | 'TT' | 'ARENA' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
+  onChangePlayerName: (name: string) => void;
+  onMode: (mode: 'GP' | 'VS' | 'TT' | 'SPLIT' | 'ARENA' | 'ONLINE' | 'GARAGE' | 'LEADERBOARD' | 'SETTINGS') => void;
 }): HTMLDivElement {
   const el = document.createElement('div');
   el.className = 'menu-screen';
@@ -24,28 +34,45 @@ export function buildMainMenuEl(opts: {
 
     <div class="menu-loadout-pill">
       <div>
-        <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--accent-cyan)">Ready on Grid · ${opts.playerName}</div>
-        <strong>${opts.charName} (${opts.skinName})</strong>
-        <span style="color:var(--text-muted)"> · ${opts.kartName}</span>
+        <div style="font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--accent-cyan);display:flex;align-items:center;gap:6px;margin-bottom:3px">
+          <span>Racer</span>
+          <input type="text" class="menu-name-input" maxlength="18" data-ref="menuPlayerName" value="${escHtml(opts.playerName)}" title="Change your racer name" aria-label="Racer name" />
+          <span style="opacity:0.75;font-size:11px">✏️</span>
+        </div>
+        <strong>${escHtml(opts.charName)} (${escHtml(opts.skinName)})</strong>
+        <span style="color:var(--text-muted)"> · ${escHtml(opts.kartName)}</span>
       </div>
     </div>
 
     <div class="menu-panel">
       <button class="btn btn-primary menu-item" data-nav="GP"><span>🏆 Grand Prix</span><span>4 Races →</span></button>
       <button class="btn btn-cyan menu-item" data-nav="VS"><span>🏁 VS Race</span><span>Pick Map →</span></button>
-      <button class="btn menu-item" data-nav="ARENA" style="background:linear-gradient(135deg,#0369a1 0%,#ea580c 100%);border-color:rgba(255,255,255,0.5)"><span>⚽ Turbo Strike</span><span>Soccar →</span></button>
+      <div class="menu-row">
+        <button class="btn" data-nav="SPLIT" style="background:linear-gradient(135deg,#7c3aed,#ec4899);border-color:rgba(255,255,255,0.45)">🎮 2P Split</button>
+        <button class="btn" data-nav="ARENA" style="background:linear-gradient(135deg,#0369a1 0%,#ea580c 100%);border-color:rgba(255,255,255,0.5)">⚽ Turbo Strike</button>
+      </div>
       <button class="btn menu-item" data-nav="TT"><span>⏱ Time Trial</span><span>Ghost Run →</span></button>
-      <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online</span><span>Room Code →</span></button>
+      <button class="btn btn-gold menu-item" data-nav="ONLINE"><span>🌐 Online</span><span>Servers &amp; Codes →</span></button>
       <div class="menu-row">
         <button class="btn" data-nav="GARAGE">🎨 Garage</button>
         <button class="btn" data-nav="LEADERBOARD">🏆 Leaderboards</button>
       </div>
       <button class="btn btn-ghost" data-nav="SETTINGS">⚙ Settings & Controls</button>
       <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-top:4px">
-        WASD / Arrows drive · SPACE drift · E item · C look back
+        WASD drive · SPACE drift · Hold E shield · M mirror · C look back
       </div>
     </div>
   `;
+
+  const menuNameInput = el.querySelector('[data-ref="menuPlayerName"]') as HTMLInputElement | null;
+  menuNameInput?.addEventListener('input', () => {
+    opts.onChangePlayerName(menuNameInput.value);
+  });
+  menuNameInput?.addEventListener('blur', () => {
+    const cleaned = menuNameInput.value.trim().slice(0, 18) || 'Racer';
+    menuNameInput.value = cleaned;
+    opts.onChangePlayerName(cleaned);
+  });
 
   el.querySelectorAll('[data-nav]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -57,7 +84,7 @@ export function buildMainMenuEl(opts: {
 }
 
 export function buildTrackSelectEl(opts: {
-  mode: 'GP' | 'VS' | 'TT';
+  mode: 'GP' | 'VS' | 'TT' | 'SPLIT';
   selectedCupId: string;
   selectedTrackId: string;
   selectedCC: CCClass;
@@ -71,7 +98,14 @@ export function buildTrackSelectEl(opts: {
   const el = document.createElement('div');
   el.className = 'screen-overlay';
 
-  const modeLabel = opts.mode === 'GP' ? 'Grand Prix (4-Track Cup)' : opts.mode === 'TT' ? 'Time Trial (Ghost Mode)' : 'VS Race';
+  const modeLabel =
+    opts.mode === 'GP'
+      ? 'Grand Prix (4-Track Cup)'
+      : opts.mode === 'TT'
+        ? 'Time Trial (Ghost Mode)'
+        : opts.mode === 'SPLIT'
+          ? '2-Player Split-Screen (P1: WASD · P2: Arrows)'
+          : 'VS Race';
   const ccs: CCClass[] = [50, 100, 150, 200];
   const cup = getCup(opts.selectedCupId);
   const visibleTracks = opts.mode === 'GP' ? cup.tracks.map((id) => getTrack(id)) : TRACKS;
@@ -379,21 +413,29 @@ export function buildSettingsEl(opts: {
 
 export function buildOnlineLobbyEl(opts: {
   lobby: LobbyState | null;
+  playerName: string;
   status: string;
   isError: boolean;
   isHost: boolean;
   createPublic: boolean;
+  draftRoomName: string;
+  draftDescription: string;
+  draftMaxPlayers: number;
+  draftTrackId: string;
+  draftCC: CCClass;
   publicRooms: PublicRoomSummary[];
   publicRoomsLoading: boolean;
   inviteUrl: string;
-  onToggleCreatePublic: (pub: boolean) => void;
+  onChangePlayerName: (name: string) => void;
+  onChangeDraft: (patch: { roomName?: string; description?: string; maxPlayers?: number; trackId?: string; cc?: CCClass; isPublic?: boolean }) => void;
   onRefreshRooms: () => void;
-  onHost: () => void;
+  onHost: (config: { roomName: string; description: string; maxPlayers: number; trackId: string; cc: CCClass; isPublic: boolean }) => void;
   onJoin: (code: string) => void;
   onUpdateTrack: (trackId: string) => void;
   onUpdateCC: (cc: CCClass) => void;
   onToggleFillAI: (fill: boolean) => void;
   onTogglePublic: (isPublic: boolean) => void;
+  onUpdateServerInfo: (patch: { roomName?: string; description?: string; maxPlayers?: number }) => void;
   onStartRace: () => void;
   onLeave: () => void;
   onBack: () => void;
@@ -403,31 +445,36 @@ export function buildOnlineLobbyEl(opts: {
 
   if (!opts.lobby) {
     const roomsHtml = opts.publicRoomsLoading
-      ? `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">Loading live public rooms from Cloudflare Edge...</div>`
+      ? `<div style="color:var(--text-muted);font-size:13px;padding:10px 0">Loading live public rooms from Cloudflare Edge...</div>`
       : opts.publicRooms.length === 0
-        ? `<div style="color:var(--text-muted);font-size:13px;padding:12px 0">No open public rooms right now — host one and it will appear here instantly!</div>`
-        : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px">
+        ? `<div style="color:var(--text-muted);font-size:13px;padding:10px 0">No open public rooms right now — host one and it will appear here instantly!</div>`
+        : `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:10px">
              ${opts.publicRooms
                .map((r) => {
                  const tr = getTrack(r.trackId);
+                 const title = escHtml(r.roomName || `${r.hostName}'s Room`);
+                 const desc = r.description ? `<div class="online-room-desc">${escHtml(r.description)}</div>` : '';
+                 const isFull = r.playerCount >= r.maxPlayers;
+                 const action = r.inRace
+                   ? `<span class="badge badge-hard">Racing</span>`
+                   : isFull
+                     ? `<span class="badge badge-expert">Full</span>`
+                     : `<button class="btn btn-sm btn-cyan" data-join-room="${escHtml(r.roomCode)}">Join →</button>`;
                  return `
-                   <div class="item-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px">
-                     <div>
-                       <div class="item-card-title">${r.hostName} <span style="color:var(--accent-gold);font-family:monospace">#${r.roomCode}</span></div>
-                       <div class="item-card-sub">${tr.name} · ${r.cc}cc · ${r.playerCount}/${r.maxPlayers}</div>
+                   <div class="item-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px">
+                     <div style="min-width:0">
+                       <div class="item-card-title" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${title} <span style="color:var(--accent-gold);font-family:monospace">#${escHtml(r.roomCode)}</span></div>
+                       ${desc}
+                       <div class="item-card-sub">Host: ${escHtml(r.hostName)} · ${escHtml(tr.name)} · ${r.cc}cc · ${r.playerCount}/${r.maxPlayers}</div>
                      </div>
-                     ${
-                       r.inRace
-                         ? `<span class="badge badge-hard">Racing</span>`
-                         : `<button class="btn btn-sm btn-cyan" data-join-room="${r.roomCode}">Join →</button>`
-                     }
+                     ${action}
                    </div>`;
                })
                .join('')}
            </div>`;
 
     el.innerHTML = `
-      <div class="screen-header">
+      <div class="screen-header" style="margin-bottom:12px">
         <div>
           <div class="screen-title">ONLINE MULTIPLAYER</div>
           <div style="font-size:12px;color:var(--text-muted)">Cloudflare Edge WebSockets — works across all networks &amp; standalone downloads!</div>
@@ -435,88 +482,180 @@ export function buildOnlineLobbyEl(opts: {
         <button class="btn btn-sm btn-ghost" data-act="back">← Back</button>
       </div>
 
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;max-width:920px;margin:16px auto;width:100%">
-        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:12px">
-          <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-gold)">HOST A ROOM</div>
-          <p style="font-size:13px;color:var(--text-muted)">Create an instant room for up to 8 racers with automatic host migration.</p>
-          <label style="display:inline-flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:#e2e8f0;cursor:pointer">
+      <div class="card online-profile-bar">
+        <label class="online-label" style="margin:0;white-space:nowrap">Your Racer Name</label>
+        <input type="text" class="online-input" style="max-width:260px" maxlength="18" data-ref="playerName" value="${escHtml(opts.playerName)}" placeholder="Racer" />
+        <span style="font-size:12px;color:var(--text-muted)">Shown above your kart, in lobbies &amp; on leaderboards.</span>
+      </div>
+
+      <div class="online-split-grid">
+        <div class="card" style="display:flex;flex-direction:column;gap:9px">
+          <div style="font-family:var(--font-display);font-size:21px;color:var(--accent-gold)">HOST A SERVER</div>
+          <div>
+            <label class="online-label">Server Name</label>
+            <input type="text" class="online-input" maxlength="36" data-ref="roomName" value="${escHtml(opts.draftRoomName)}" placeholder="e.g. Friday Night Chaos GP" />
+          </div>
+          <div>
+            <label class="online-label">Server Description</label>
+            <input type="text" class="online-input" maxlength="96" data-ref="roomDesc" value="${escHtml(opts.draftDescription)}" placeholder="e.g. 200cc Predator chaos, all welcome!" />
+          </div>
+          <div class="online-mini-row">
+            <div>
+              <label class="online-label">Track</label>
+              <select class="online-input" data-ref="draftTrack">
+                ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === opts.draftTrackId ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="online-label">Class</label>
+              <select class="online-input" data-ref="draftCC">
+                ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === opts.draftCC ? 'selected' : ''}>${c}cc</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="online-label">Max Players</label>
+              <select class="online-input" data-ref="draftMax">
+                ${[2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${n === opts.draftMaxPlayers ? 'selected' : ''}>${n}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#e2e8f0;cursor:pointer;margin-top:2px">
             <input type="checkbox" data-ref="createPublic" ${opts.createPublic ? 'checked' : ''} />
             List in Public Room Browser
           </label>
-          <button class="btn btn-primary" data-act="host">Create Online Room</button>
+          <button class="btn btn-primary" data-act="host">Create Online Server</button>
         </div>
 
-        <div class="card" style="text-align:center;display:flex;flex-direction:column;gap:12px">
-          <div style="font-family:var(--font-display);font-size:24px;color:var(--accent-cyan)">JOIN BY CODE</div>
+        <div class="card" style="text-align:center;display:flex;flex-direction:column;justify-content:center;gap:12px">
+          <div style="font-family:var(--font-display);font-size:21px;color:var(--accent-cyan)">JOIN BY CODE</div>
+          <p style="font-size:13px;color:var(--text-muted);margin:0">Got a 4-character invite code from a friend? Enter it below or click a live public server.</p>
           <input type="text" maxlength="6" placeholder="CODE" data-ref="code"
             style="text-align:center;font-family:var(--font-display);font-size:28px;letter-spacing:0.2em;text-transform:uppercase;padding:10px;border-radius:12px;border:2px solid var(--border);background:rgba(0,0,0,0.45);color:#fff" />
           <button class="btn btn-cyan" data-act="join">Join Room</button>
         </div>
       </div>
 
-      <div class="card" style="max-width:920px;margin:0 auto 14px;width:100%">
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
-          <div style="font-family:var(--font-display);font-size:18px;color:var(--accent-cyan)">PUBLIC ROOMS</div>
+      <div class="card" style="max-width:960px;margin:0 auto 10px;width:100%">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+          <div style="font-family:var(--font-display);font-size:17px;color:var(--accent-cyan)">PUBLIC SERVERS</div>
           <button class="btn btn-sm" data-act="refresh">🔄 Refresh</button>
         </div>
         ${roomsHtml}
       </div>
 
-      <div style="text-align:center;font-size:14px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${opts.status}</div>
+      <div style="text-align:center;font-size:13px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${escHtml(opts.status)}</div>
     `;
 
-    el.querySelector('[data-ref="createPublic"]')?.addEventListener('change', (e) => {
-      opts.onToggleCreatePublic((e.target as HTMLInputElement).checked);
+    const nameIn = el.querySelector('[data-ref="playerName"]') as HTMLInputElement;
+    nameIn.addEventListener('input', () => opts.onChangePlayerName(nameIn.value));
+    const rnIn = el.querySelector('[data-ref="roomName"]') as HTMLInputElement;
+    const rdIn = el.querySelector('[data-ref="roomDesc"]') as HTMLInputElement;
+    const dtSel = el.querySelector('[data-ref="draftTrack"]') as HTMLSelectElement;
+    const dcSel = el.querySelector('[data-ref="draftCC"]') as HTMLSelectElement;
+    const dmSel = el.querySelector('[data-ref="draftMax"]') as HTMLSelectElement;
+    const pubChk = el.querySelector('[data-ref="createPublic"]') as HTMLInputElement;
+
+    rnIn.addEventListener('input', () => opts.onChangeDraft({ roomName: rnIn.value }));
+    rdIn.addEventListener('input', () => opts.onChangeDraft({ description: rdIn.value }));
+    dtSel.addEventListener('change', () => opts.onChangeDraft({ trackId: dtSel.value }));
+    dcSel.addEventListener('change', () => opts.onChangeDraft({ cc: Number(dcSel.value) as CCClass }));
+    dmSel.addEventListener('change', () => opts.onChangeDraft({ maxPlayers: Number(dmSel.value) }));
+    pubChk.addEventListener('change', () => opts.onChangeDraft({ isPublic: pubChk.checked }));
+
+    el.querySelector('[data-act="host"]')!.addEventListener('click', () => {
+      const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
+      opts.onChangePlayerName(cleanPlayer);
+      opts.onHost({
+        roomName: rnIn.value.trim(),
+        description: rdIn.value.trim(),
+        maxPlayers: Number(dmSel.value) || 8,
+        trackId: dtSel.value,
+        cc: Number(dcSel.value) as CCClass,
+        isPublic: pubChk.checked,
+      });
     });
-    el.querySelector('[data-act="host"]')!.addEventListener('click', opts.onHost);
+
     const codeInput = el.querySelector('[data-ref="code"]') as HTMLInputElement;
-    el.querySelector('[data-act="join"]')!.addEventListener('click', () => opts.onJoin(codeInput.value));
+    el.querySelector('[data-act="join"]')!.addEventListener('click', () => {
+      const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
+      opts.onChangePlayerName(cleanPlayer);
+      opts.onJoin(codeInput.value);
+    });
     codeInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') opts.onJoin(codeInput.value);
+      if (e.key === 'Enter') {
+        const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
+        opts.onChangePlayerName(cleanPlayer);
+        opts.onJoin(codeInput.value);
+      }
     });
     el.querySelector('[data-act="refresh"]')?.addEventListener('click', opts.onRefreshRooms);
     el.querySelectorAll('[data-join-room]').forEach((btn) => {
-      btn.addEventListener('click', () => opts.onJoin((btn as HTMLElement).dataset.joinRoom!));
+      btn.addEventListener('click', () => {
+        const cleanPlayer = nameIn.value.trim().slice(0, 18) || 'Racer';
+        opts.onChangePlayerName(cleanPlayer);
+        opts.onJoin((btn as HTMLElement).dataset.joinRoom!);
+      });
     });
     el.querySelector('[data-act="back"]')!.addEventListener('click', opts.onBack);
     return el;
   }
 
   const l = opts.lobby;
+  const maxP = l.maxPlayers || 8;
   el.innerHTML = `
     <div class="screen-header">
-      <div>
-        <div class="screen-title">ONLINE LOBBY</div>
-        <div style="font-size:12px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${opts.status}</div>
+      <div style="min-width:0">
+        <div class="screen-title">${escHtml(l.roomName || 'ONLINE LOBBY')}</div>
+        ${l.description ? `<div style="font-size:13px;color:#e2e8f0;margin-top:2px">${escHtml(l.description)}</div>` : ''}
+        <div style="font-size:12px;color:${opts.isError ? '#f87171' : 'var(--accent-cyan)'}">${escHtml(opts.status)}</div>
       </div>
       <button class="btn btn-sm btn-ghost" data-act="leave">Leave Room</button>
     </div>
 
-    <div style="display:grid;grid-template-columns:320px 1fr;gap:18px">
-      <div class="card" style="display:flex;flex-direction:column;gap:12px">
+    <div style="display:grid;grid-template-columns:340px 1fr;gap:18px">
+      <div class="card" style="display:flex;flex-direction:column;gap:10px">
         <div style="font-size:11px;text-transform:uppercase;color:var(--text-muted);text-align:center">Online Edge Server · Room Code</div>
-        <div class="room-code-box">${l.roomCode}</div>
+        <div class="room-code-box">${escHtml(l.roomCode)}</div>
         <div style="display:flex;gap:8px">
           <button class="btn btn-sm" style="flex:1" data-act="copy">📋 Copy Code</button>
           <button class="btn btn-sm btn-cyan" style="flex:1" data-act="copy-link">🔗 Copy Link</button>
         </div>
-        <div class="field-row" style="margin-top:6px">
+        <div>
+          <label class="online-label">Server Name</label>
+          <input type="text" class="online-input" maxlength="36" data-ref="lobbyRoomName" value="${escHtml(l.roomName || '')}" ${opts.isHost ? '' : 'disabled'} />
+        </div>
+        <div>
+          <label class="online-label">Server Description</label>
+          <input type="text" class="online-input" maxlength="96" data-ref="lobbyDesc" value="${escHtml(l.description || '')}" ${opts.isHost ? '' : 'disabled'} />
+        </div>
+        ${
+          opts.isHost
+            ? `<button class="btn btn-sm" data-act="save-server">Save Server Info</button>`
+            : ''
+        }
+        <div class="field-row" style="margin-bottom:4px">
           <label>Track</label>
           <select data-ref="track" ${opts.isHost ? '' : 'disabled'}>
-            ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === l.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}
+            ${TRACKS.map((t) => `<option value="${t.id}" ${t.id === l.trackId ? 'selected' : ''}>${escHtml(t.name)}</option>`).join('')}
           </select>
         </div>
-        <div class="field-row">
+        <div class="field-row" style="margin-bottom:4px">
           <label>Class</label>
           <select data-ref="cc" ${opts.isHost ? '' : 'disabled'}>
             ${([50, 100, 150, 200] as CCClass[]).map((c) => `<option value="${c}" ${c === l.cc ? 'selected' : ''}>${c}cc</option>`).join('')}
           </select>
         </div>
-        <div class="field-row">
+        <div class="field-row" style="margin-bottom:4px">
+          <label>Max Players</label>
+          <select data-ref="maxPlayers" ${opts.isHost ? '' : 'disabled'}>
+            ${[2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}" ${n === maxP ? 'selected' : ''}>${n}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field-row" style="margin-bottom:4px">
           <label>Fill Empty Slots with AI</label>
           <input type="checkbox" data-ref="ai" ${l.fillAI ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
         </div>
-        <div class="field-row">
+        <div class="field-row" style="margin-bottom:4px">
           <label>List in Public Browser</label>
           <input type="checkbox" data-ref="pub" ${l.isPublic ? 'checked' : ''} ${opts.isHost ? '' : 'disabled'} />
         </div>
@@ -527,8 +666,14 @@ export function buildOnlineLobbyEl(opts: {
         }
       </div>
 
-      <div class="card">
-        <div style="font-family:var(--font-display);font-size:18px;margin-bottom:12px">PLAYERS (${l.players.length}/8)</div>
+      <div class="card" style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+          <div style="font-family:var(--font-display);font-size:18px">PLAYERS (${l.players.length}/${maxP})</div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <input type="text" class="online-input" style="width:180px;padding:6px 10px" maxlength="18" data-ref="lobbyPlayerName" value="${escHtml(opts.playerName)}" placeholder="Your Racer Name" />
+            <button class="btn btn-sm btn-cyan" data-act="update-name">Update Name</button>
+          </div>
+        </div>
         <div class="player-slot-list">
           ${l.players
             .map((p) => {
@@ -536,8 +681,8 @@ export function buildOnlineLobbyEl(opts: {
               const kt = getKart(p.loadout.kartId);
               return `
                 <div class="item-card selected">
-                  <div class="item-card-title">${p.name} ${p.isHost ? '👑' : ''}</div>
-                  <div class="item-card-sub">${ch.name} · ${kt.name}</div>
+                  <div class="item-card-title">${escHtml(p.name)} ${p.isHost ? '👑' : ''}</div>
+                  <div class="item-card-sub">${escHtml(ch.name)} · ${escHtml(kt.name)}</div>
                 </div>
               `;
             })
@@ -559,8 +704,28 @@ export function buildOnlineLobbyEl(opts: {
     b.textContent = '✓ Link Copied!';
     setTimeout(() => (b.textContent = '🔗 Copy Link'), 1400);
   });
+
+  if (opts.isHost) {
+    const lrn = el.querySelector('[data-ref="lobbyRoomName"]') as HTMLInputElement;
+    const ldesc = el.querySelector('[data-ref="lobbyDesc"]') as HTMLInputElement;
+    const saveServer = () => opts.onUpdateServerInfo({ roomName: lrn.value.trim(), description: ldesc.value.trim() });
+    el.querySelector('[data-act="save-server"]')?.addEventListener('click', saveServer);
+    lrn.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveServer(); });
+    ldesc.addEventListener('keydown', (e) => { if (e.key === 'Enter') saveServer(); });
+  }
+
+  const lpn = el.querySelector('[data-ref="lobbyPlayerName"]') as HTMLInputElement;
+  const applyName = () => {
+    const cleaned = lpn.value.trim().slice(0, 18) || 'Racer';
+    lpn.value = cleaned;
+    opts.onChangePlayerName(cleaned);
+  };
+  el.querySelector('[data-act="update-name"]')?.addEventListener('click', applyName);
+  lpn.addEventListener('keydown', (e) => { if (e.key === 'Enter') applyName(); });
+
   el.querySelector('[data-ref="track"]')?.addEventListener('change', (e) => opts.onUpdateTrack((e.target as HTMLSelectElement).value));
   el.querySelector('[data-ref="cc"]')?.addEventListener('change', (e) => opts.onUpdateCC(Number((e.target as HTMLSelectElement).value) as CCClass));
+  el.querySelector('[data-ref="maxPlayers"]')?.addEventListener('change', (e) => opts.onUpdateServerInfo({ maxPlayers: Number((e.target as HTMLSelectElement).value) }));
   el.querySelector('[data-ref="ai"]')?.addEventListener('change', (e) => opts.onToggleFillAI((e.target as HTMLInputElement).checked));
   el.querySelector('[data-ref="pub"]')?.addEventListener('change', (e) => opts.onTogglePublic((e.target as HTMLInputElement).checked));
   el.querySelector('[data-act="start"]')?.addEventListener('click', opts.onStartRace);

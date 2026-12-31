@@ -20,6 +20,14 @@ export interface ActiveHazard {
   targetId?: string;
 }
 
+export interface DroppedCoin {
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  mesh: THREE.Mesh;
+  age: number;
+  sampleIdx: number;
+}
+
 export interface ItemCallbacks {
   onCoin?: (r: RacerState) => void;
   onItemBox?: (r: RacerState) => void;
@@ -27,6 +35,8 @@ export interface ItemCallbacks {
   onRouletteLock?: (r: RacerState, item: ItemId) => void;
   onShellFire?: () => void;
   onBounce?: () => void;
+  onShieldBlock?: (r: RacerState) => void;
+  onBulletBill?: (r: RacerState) => void;
   onHit?: (r: RacerState, kind: string) => void;
   onExplosion?: (pos: THREE.Vector3) => void;
   onLightning?: (caster: RacerState) => void;
@@ -146,6 +156,15 @@ function makeHazardMesh(kind: ActiveHazard['kind']): THREE.Group {
 export class ItemSystem {
   public readonly group = new THREE.Group();
   public hazards: ActiveHazard[] = [];
+  public droppedCoins: DroppedCoin[] = [];
+  private droppedCoinGeo = new THREE.CylinderGeometry(0.85, 0.85, 0.22, 12);
+  private droppedCoinMat = new THREE.MeshStandardMaterial({
+    color: '#fbbf24',
+    emissive: '#f59e0b',
+    emissiveIntensity: 0.65,
+    roughness: 0.2,
+    metalness: 0.88,
+  });
   private spline: TrackSpline;
   private particles: ParticleSystem;
   private cb: ItemCallbacks;
@@ -161,6 +180,30 @@ export class ItemSystem {
   public clear(): void {
     for (const h of this.hazards) this.group.remove(h.mesh);
     this.hazards = [];
+    for (const c of this.droppedCoins) this.group.remove(c.mesh);
+    this.droppedCoins = [];
+  }
+
+  public dropCoins(pos: THREE.Vector3, count: number, sampleIdx?: number): void {
+    const n = Math.min(3, Math.max(0, count));
+    for (let i = 0; i < n; i++) {
+      if (this.droppedCoins.length >= 36) {
+        const old = this.droppedCoins.shift()!;
+        this.group.remove(old.mesh);
+      }
+      const ang = (i / Math.max(1, n)) * Math.PI * 2 + Math.random() * 0.8;
+      const mesh = new THREE.Mesh(this.droppedCoinGeo, this.droppedCoinMat);
+      mesh.rotation.z = Math.PI / 2;
+      mesh.position.copy(pos).add(new THREE.Vector3(0, 1.5, 0));
+      this.group.add(mesh);
+      this.droppedCoins.push({
+        pos: mesh.position.clone(),
+        vel: new THREE.Vector3(Math.cos(ang) * 9, 10 + Math.random() * 4, Math.sin(ang) * 9),
+        mesh,
+        age: 0,
+        sampleIdx: sampleIdx ?? 0,
+      });
+    }
   }
 
   public checkPickups(
@@ -180,7 +223,22 @@ export class ItemSystem {
           cn.respawnTimer = 6.5;
           cn.mesh.visible = false;
           if (r.coins < 10) r.coins += 1;
+          r.speed += 2.2; // tiny acceleration micro-burst on pickup!
           this.particles.burst(cn.pos, 0xfbbf24, 6, 7, 0.65);
+          if (r.isLocal) this.cb.onCoin?.(r);
+        }
+      }
+
+      // Physical dropped coins bounced onto the track when racers get hit
+      for (let ci = this.droppedCoins.length - 1; ci >= 0; ci--) {
+        const dc = this.droppedCoins[ci];
+        if (dc.age < 0.45) continue;
+        if (r.pos.distanceToSquared(dc.pos) < 8.5) {
+          this.group.remove(dc.mesh);
+          this.droppedCoins.splice(ci, 1);
+          if (r.coins < 10) r.coins += 1;
+          r.speed += 2.2;
+          this.particles.burst(dc.pos, 0xfbbf24, 6, 7, 0.65);
           if (r.isLocal) this.cb.onCoin?.(r);
         }
       }
@@ -262,20 +320,55 @@ export class ItemSystem {
         break;
 
       case 'star':
-        r.starTimer = 7.5;
-        triggerBoost(r, 1.0, 0.22, 0xfbbf24);
+        r.starTimer = 8.0;
+        triggerBoost(r, 1.0, 0.25, 0xfbbf24);
         this.particles.burst(r.pos, 0xfbbf24, 18, 12, 1.0);
         if (r.isLocal) this.cb.onBoost?.(r, 'mushroom');
         break;
 
+      case 'bullet_bill':
+        r.bulletBillTimer = 7.0;
+        r.invulnTimer = Math.max(r.invulnTimer, 7.4);
+        r.drifting = false;
+        r.shrunkTimer = 0;
+        this.particles.burst(r.pos, 0xff6b00, 22, 14, 1.25);
+        this.cb.onBulletBill?.(r);
+        break;
+
+      case 'triple_mines': {
+        const dropPos = r.pos.clone().add(new THREE.Vector3(-fwdX * 3.4 * dir, 0.15, -fwdZ * 3.4 * dir));
+        this.spawnHazard('banana', r.id, dropPos, new THREE.Vector3(0, 0, 0), r.s, r.sampleIdx);
+        break;
+      }
+
+      case 'triple_shells': {
+        const spawnPos = r.pos.clone().add(new THREE.Vector3(fwdX * 3.4 * dir, 1.1, fwdZ * 3.4 * dir));
+        const spd = 86;
+        this.spawnHazard(
+          'green_shell',
+          r.id,
+          spawnPos,
+          new THREE.Vector3(fwdX * spd * dir, 0, fwdZ * spd * dir),
+          r.s,
+          r.sampleIdx
+        );
+        if (r.isLocal) this.cb.onShellFire?.();
+        break;
+      }
+
       case 'lightning':
         for (const o of racers) {
-          if (o.id === r.id || o.starTimer > 0) continue;
-          o.shrunkTimer = 5.0;
+          if (o.id === r.id || o.starTimer > 0 || o.bulletBillTimer > 0) continue;
+          o.shrunkTimer = 6.0;
           o.heldItem = null;
           o.itemCharges = 0;
+          o.trailingShield = false;
           o.speed *= 0.55;
-          triggerHit(o, 0.85, 2);
+          if (triggerHit(o, 0.9, 2)) {
+            const dropN = Math.min(3, o.coins);
+            o.coins -= dropN;
+            if (dropN > 0) this.dropCoins(o.pos, dropN, o.sampleIdx);
+          }
         }
         this.cb.onLightning?.(r);
         break;
@@ -521,9 +614,27 @@ export class ItemSystem {
               remove = true;
               break;
             } else {
+              // Rear-guard trailing item block!
+              if (
+                (h.kind === 'green_shell' || h.kind === 'red_shell') &&
+                r.trailingShield &&
+                r.heldItem &&
+                ITEMS[r.heldItem].canTrail
+              ) {
+                r.heldItem = null;
+                r.itemCharges = 0;
+                r.trailingShield = false;
+                this.particles.burst(h.pos, 0x38bdf8, 16, 12, 1.0);
+                this.cb.onShieldBlock?.(r);
+                remove = true;
+                break;
+              }
               if (h.kind === 'green_shell' || h.kind === 'red_shell') {
                 this.explode(h.pos, 9, racers, h.kind);
-              } else if (triggerHit(r, 1.15, 2)) {
+              } else if (triggerHit(r, 1.5, 2)) {
+                const dropN = Math.min(3, r.coins);
+                r.coins -= dropN;
+                if (dropN > 0) this.dropCoins(r.pos, dropN, r.sampleIdx);
                 this.particles.burst(r.pos, 0xfacc15, 12, 10, 0.9);
                 this.cb.onHit?.(r, h.kind);
               }
@@ -543,6 +654,50 @@ export class ItemSystem {
         h.mesh.position.copy(h.pos);
       }
     }
+
+    // Orbiting Triple Item collisions (spins out any rival brushing the ring!)
+    for (const owner of racers) {
+      if ((owner.heldItem !== 'triple_shells' && owner.heldItem !== 'triple_mines') || owner.itemCharges <= 0) continue;
+      for (const rival of racers) {
+        if (rival.id === owner.id || rival.starTimer > 0 || rival.bulletBillTimer > 0 || rival.invulnTimer > 0) continue;
+        if (owner.pos.distanceToSquared(rival.pos) < 13.7 && Math.abs(owner.pos.y - rival.pos.y) < 3.0) {
+          owner.itemCharges -= 1;
+          if (owner.itemCharges <= 0) owner.heldItem = null;
+          if (triggerHit(rival, 1.35, 2)) {
+            const dropN = Math.min(3, rival.coins);
+            rival.coins -= dropN;
+            if (dropN > 0) this.dropCoins(rival.pos, dropN, rival.sampleIdx);
+            this.particles.burst(rival.pos, 0x22c55e, 14, 11, 0.95);
+            this.cb.onHit?.(rival, 'orbit');
+          }
+          break;
+        }
+      }
+    }
+
+    // Step dropped bouncing physical coins
+    for (let i = this.droppedCoins.length - 1; i >= 0; i--) {
+      const dc = this.droppedCoins[i];
+      dc.age += dt;
+      if (dc.age > 16) {
+        this.group.remove(dc.mesh);
+        this.droppedCoins.splice(i, 1);
+        continue;
+      }
+      dc.vel.y -= 28 * dt;
+      dc.pos.addScaledVector(dc.vel, dt);
+      const proj = this.spline.projectPoint(dc.pos, dc.sampleIdx);
+      dc.sampleIdx = proj.sampleIdx;
+      const surfY = proj.center.y + proj.left.y * proj.lateral + 1.0;
+      if (dc.pos.y < surfY) {
+        dc.pos.y = surfY;
+        dc.vel.y = Math.abs(dc.vel.y) * 0.42;
+        dc.vel.x *= 0.72;
+        dc.vel.z *= 0.72;
+      }
+      dc.mesh.position.copy(dc.pos);
+      dc.mesh.rotation.y += dt * 4.5;
+    }
   }
 
   private explode(pos: THREE.Vector3, radius: number, racers: RacerState[], kind: string): void {
@@ -552,7 +707,10 @@ export class ItemSystem {
     const rSq = radius * radius;
     for (const r of racers) {
       if (r.pos.distanceToSquared(pos) <= rSq) {
-        if (triggerHit(r, 1.45, 3)) {
+        if (triggerHit(r, 1.45, 2)) {
+          const dropN = Math.min(3, r.coins);
+          r.coins -= dropN;
+          if (dropN > 0) this.dropCoins(r.pos, dropN, r.sampleIdx);
           this.cb.onHit?.(r, kind);
         }
       }

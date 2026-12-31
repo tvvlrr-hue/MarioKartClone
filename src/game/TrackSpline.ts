@@ -14,6 +14,7 @@ export interface SplineSample {
   bankRad: number;
   hasGuardrail: boolean;
   curvature: number; // signed turn sharpness (positive = turning left)
+  antiGrav: boolean;
 }
 
 export interface TrackProjection {
@@ -27,11 +28,13 @@ export interface TrackProjection {
   heightOffset: number; // signed distance along up
   width: number;
   halfWidth: number;
+  bankRad: number;
   hasGuardrail: boolean;
   surface: 'road' | 'curb' | 'offroad' | 'void';
   onBoostPad: boolean;
   onGliderRamp: boolean;
   curvature: number;
+  antiGrav: boolean;
 }
 
 export interface PlacedFeature {
@@ -147,10 +150,16 @@ export class TrackSpline {
       maxY = Math.max(maxY, curr.y);
 
       const width = widths[i];
+      const sVal = i / this.sampleCount;
+      const antiGrav =
+        Math.abs(bankRad) >= 0.085 ||
+        (track.theme === 'rainbow' && sVal >= 0.24 && sVal <= 0.78) ||
+        (track.theme === 'neon' && sVal >= 0.36 && sVal <= 0.72) ||
+        (track.theme === 'underwater' && sVal >= 0.3 && sVal <= 0.62);
       this.samples.push({
         idx: i,
-        s: i / this.sampleCount,
-        dist: (i / this.sampleCount) * this.totalLength,
+        s: sVal,
+        dist: sVal * this.totalLength,
         pos: curr.clone(),
         forward,
         left,
@@ -160,6 +169,7 @@ export class TrackSpline {
         bankRad,
         hasGuardrail: !noRails[i],
         curvature,
+        antiGrav,
       });
     }
 
@@ -222,6 +232,7 @@ export class TrackSpline {
       bankRad: a.bankRad + (b.bankRad - a.bankRad) * t,
       hasGuardrail: t < 0.5 ? a.hasGuardrail : b.hasGuardrail,
       curvature: a.curvature + (b.curvature - a.curvature) * t,
+      antiGrav: t < 0.5 ? a.antiGrav : b.antiGrav,
     };
   }
 
@@ -315,11 +326,13 @@ export class TrackSpline {
       heightOffset,
       width: refined.width,
       halfWidth: refined.halfWidth,
+      bankRad: refined.bankRad,
       hasGuardrail: refined.hasGuardrail,
       surface,
       onBoostPad,
       onGliderRamp,
       curvature: refined.curvature,
+      antiGrav: refined.antiGrav,
     };
   }
 }

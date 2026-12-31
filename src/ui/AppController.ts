@@ -67,6 +67,9 @@ export class AppController {
   private publicRooms: PublicRoomSummary[] = [];
   private publicRoomsLoading = false;
   private createPublicRoom = true;
+  private draftRoomName = '';
+  private draftDescription = '';
+  private draftMaxPlayers = 8;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -171,7 +174,7 @@ export class AppController {
         const trackId = TRACKS.some((t) => t.id === trackParam) ? trackParam : TRACKS[0].id;
         const ccNum = Number(params.get('cc') || 150);
         const cc = ([50, 100, 150, 200].includes(ccNum) ? ccNum : 150) as CCClass;
-        const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' ? modeParam : 'VS';
+        const mode: RaceMode = modeParam === 'TT' || modeParam === 'GP' || modeParam === 'SPLIT' ? modeParam : 'VS';
         const triggerPredator = params.get('triggerPredator') === '1';
         this.selectedTrackId = trackId;
         this.selectedCC = cc;
@@ -280,10 +283,13 @@ export class AppController {
         charName: ch.name,
         skinName: ch.skins[s.lastLoadout.skinIndex].name,
         kartName: kt.name,
+        onChangePlayerName: (name) => {
+          this.settings.update({ playerName: name.trim().slice(0, 18) || 'Racer' });
+        },
         onMode: (target) => {
           this.audio.unlock();
           this.audio.playUI('click');
-          if (target === 'GP' || target === 'VS' || target === 'TT') {
+          if (target === 'GP' || target === 'VS' || target === 'TT' || target === 'SPLIT') {
             this.pendingMode = target;
             this.showScreen('trackSelect');
           } else if (target === 'ARENA') {
@@ -316,7 +322,7 @@ export class AppController {
       this.uiLayer.appendChild(garage.el);
     } else if (this.screen === 'trackSelect') {
       const ts = buildTrackSelectEl({
-        mode: this.pendingMode as 'GP' | 'VS' | 'TT',
+        mode: this.pendingMode as 'GP' | 'VS' | 'TT' | 'SPLIT',
         selectedCupId: this.selectedCupId,
         selectedTrackId: this.selectedTrackId,
         selectedCC: this.selectedCC,
@@ -402,38 +408,77 @@ export class AppController {
     } else if (this.screen === 'online') {
       const ob = buildOnlineLobbyEl({
         lobby: this.mp.lobby,
+        playerName: s.playerName,
         status: this.onlineStatus,
         isError: this.onlineError,
         isHost: this.mp.isHost,
         createPublic: this.createPublicRoom,
+        draftRoomName: this.draftRoomName,
+        draftDescription: this.draftDescription,
+        draftMaxPlayers: this.draftMaxPlayers,
+        draftTrackId: this.selectedTrackId,
+        draftCC: this.selectedCC,
         publicRooms: this.publicRooms,
         publicRoomsLoading: this.publicRoomsLoading,
         inviteUrl: this.mp.getInviteUrl(),
-        onToggleCreatePublic: (pub) => {
-          this.createPublicRoom = pub;
+        onChangePlayerName: (name) => {
+          const clean = name.trim().slice(0, 18) || 'Racer';
+          this.settings.update({ playerName: clean });
+          if (this.mp.lobby) {
+            this.mp.updateLocalPlayer(clean, this.settings.get().lastLoadout, true);
+          }
+        },
+        onChangeDraft: (patch) => {
+          if (patch.roomName !== undefined) this.draftRoomName = patch.roomName;
+          if (patch.description !== undefined) this.draftDescription = patch.description;
+          if (patch.maxPlayers !== undefined) this.draftMaxPlayers = patch.maxPlayers;
+          if (patch.trackId !== undefined) this.selectedTrackId = patch.trackId;
+          if (patch.cc !== undefined) this.selectedCC = patch.cc;
+          if (patch.isPublic !== undefined) this.createPublicRoom = patch.isPublic;
         },
         onRefreshRooms: () => {
           this.audio.playUI('click');
           this.refreshPublicRooms();
         },
-        onHost: () => {
+        onHost: (cfg) => {
           this.audio.playUI('select');
-          this.mp.hostRoom(s.playerName, s.lastLoadout, this.selectedTrackId, this.selectedCC, this.createPublicRoom);
+          this.draftRoomName = cfg.roomName;
+          this.draftDescription = cfg.description;
+          this.draftMaxPlayers = cfg.maxPlayers;
+          this.selectedTrackId = cfg.trackId;
+          this.selectedCC = cfg.cc;
+          this.createPublicRoom = cfg.isPublic;
+          const cur = this.settings.get();
+          this.mp.hostRoom(cur.playerName, cur.lastLoadout, {
+            trackId: cfg.trackId,
+            cc: cfg.cc,
+            isPublic: cfg.isPublic,
+            fillAI: true,
+            roomName: cfg.roomName,
+            description: cfg.description,
+            maxPlayers: cfg.maxPlayers,
+          });
         },
         onJoin: (code) => {
           this.audio.playUI('select');
-          this.mp.joinRoom(code, s.playerName, s.lastLoadout);
+          const cur = this.settings.get();
+          this.mp.joinRoom(code, cur.playerName, cur.lastLoadout);
         },
         onUpdateTrack: (tid) => this.mp.updateLobbySettings({ trackId: tid }),
         onUpdateCC: (cc) => this.mp.updateLobbySettings({ cc }),
         onToggleFillAI: (fillAI) => this.mp.updateLobbySettings({ fillAI }),
         onTogglePublic: (isPublic) => this.mp.updateLobbySettings({ isPublic }),
+        onUpdateServerInfo: (patch) => {
+          this.audio.playUI('select');
+          this.mp.updateLobbySettings(patch);
+        },
         onStartRace: () => {
           if (!this.mp.lobby) return;
+          const cap = Math.max(2, Math.min(8, this.mp.lobby.maxPlayers || 8));
           let aiRacers: AIRacerSlot[] = [];
-          if (this.mp.lobby.fillAI && this.mp.lobby.players.length < 8) {
-            const count = 8 - this.mp.lobby.players.length;
-            const loadouts = buildAIRivalLoadouts(s.lastLoadout, count);
+          if (this.mp.lobby.fillAI && this.mp.lobby.players.length < cap) {
+            const count = cap - this.mp.lobby.players.length;
+            const loadouts = buildAIRivalLoadouts(this.settings.get().lastLoadout, count);
             aiRacers = loadouts.map((ld, i) => ({
               id: `ai_${i}`,
               name: getCharacter(ld.characterId).name,

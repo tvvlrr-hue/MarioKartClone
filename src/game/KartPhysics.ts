@@ -9,6 +9,7 @@ export interface RacerState {
   id: string;
   name: string;
   isLocal: boolean;
+  localPlayerIndex?: 0 | 1;
   isAI: boolean;
   isRemote: boolean;
   loadout: Loadout;
@@ -51,12 +52,17 @@ export interface RacerState {
   boostPower: number;
   boostColor: number;
   starTimer: number;
+  bulletBillTimer: number;
   shrunkTimer: number;
   inkTimer: number;
   spinoutTimer: number;
+  hitSpinTotal: number;
   stallTimer: number;
   respawnTimer: number;
   invulnTimer: number;
+  antiGrav: boolean;
+  antiGravAmt: number;
+  spinBoostCooldown: number;
 
   // Slipstream
   slipTimer: number;
@@ -64,6 +70,7 @@ export interface RacerState {
   // Items
   heldItem: ItemId | null;
   itemCharges: number;
+  trailingShield: boolean;
   rouletteTimer: number;
   coins: number;
 
@@ -116,6 +123,7 @@ export function createRacerState(params: {
   id: string;
   name: string;
   isLocal: boolean;
+  localPlayerIndex?: 0 | 1;
   isAI: boolean;
   isRemote: boolean;
   loadout: Loadout;
@@ -171,15 +179,21 @@ export function createRacerState(params: {
     boostPower: 0,
     boostColor: 0xffaa00,
     starTimer: 0,
+    bulletBillTimer: 0,
     shrunkTimer: 0,
     inkTimer: 0,
     spinoutTimer: 0,
+    hitSpinTotal: Math.PI * 4,
     stallTimer: 0,
     respawnTimer: 0,
     invulnTimer: 0,
+    antiGrav: false,
+    antiGravAmt: 0,
+    spinBoostCooldown: 0,
     slipTimer: 0,
     heldItem: null,
     itemCharges: 0,
+    trailingShield: false,
     rouletteTimer: 0,
     coins: 0,
     sampleIdx: sm.idx,
@@ -212,17 +226,19 @@ export function triggerBoost(r: RacerState, duration: number, power: number, col
   }
 }
 
-export function triggerHit(r: RacerState, duration = 1.15, dropCoins = 2): boolean {
-  if (r.starTimer > 0 || r.invulnTimer > 0 || r.finished) return false;
+export function triggerHit(r: RacerState, duration = 1.25, spinCount = 2): boolean {
+  if (r.starTimer > 0 || r.bulletBillTimer > 0 || r.invulnTimer > 0 || r.finished) return false;
   r.spinoutTimer = Math.max(r.spinoutTimer, duration);
+  r.hitSpinTotal = Math.max(1, spinCount) * Math.PI * 2; // 720 deg when spinCount = 2
   r.invulnTimer = duration + 0.9;
-  r.speed *= 0.25;
+  r.velY = Math.max(r.velY, 7.8);
+  r.grounded = false;
+  r.speed *= 0.28;
   r.drifting = false;
   r.driftDir = 0;
   r.driftCharge = 0;
   r.driftTier = 0;
   r.boostTimer = 0;
-  r.coins = Math.max(0, r.coins - dropCoins);
   return true;
 }
 
@@ -242,6 +258,11 @@ export function stepRacerPhysics(
   if (r.shrunkTimer > 0) r.shrunkTimer = Math.max(0, r.shrunkTimer - dt);
   if (r.inkTimer > 0) r.inkTimer = Math.max(0, r.inkTimer - dt);
   if (r.trickTimer > 0) r.trickTimer = Math.max(0, r.trickTimer - dt);
+  if (r.spinBoostCooldown > 0) r.spinBoostCooldown = Math.max(0, r.spinBoostCooldown - dt);
+
+  // Smooth anti-gravity hover-wheel tilt animation
+  const agTarget = r.antiGrav ? 1 : 0;
+  r.antiGravAmt += (agTarget - r.antiGravAmt) * Math.min(1, dt * 7);
 
   // Smooth glider animation amount
   const gTarget = r.gliding ? 1 : 0;
@@ -293,13 +314,73 @@ export function stepRacerPhysics(
   const miniTurboRate = 0.85 + (r.stats.miniTurbo - 5) * 0.08;
 
   const isStar = r.starTimer > 0;
+  const isBullet = r.bulletBillTimer > 0;
   const isShrunk = r.shrunkTimer > 0;
-  const isSpinning = r.spinoutTimer > 0;
+  const isSpinning = r.spinoutTimer > 0 && !isBullet;
   if (isSpinning) r.spinoutTimer = Math.max(0, r.spinoutTimer - dt);
 
+  // Bullet Bill supersonic center-spline autopilot (1.8x max speed, invulnerable!)
+  if (isBullet) {
+    r.bulletBillTimer = Math.max(0, r.bulletBillTimer - dt);
+    r.invulnTimer = Math.max(r.invulnTimer, 0.25);
+    r.drifting = false;
+    r.driftTier = 0;
+    r.gliding = false;
+    r.onOffroad = false;
+    r.shrunkTimer = 0;
+    const bulletSpeed = baseMaxSpeed * 1.8;
+    r.speed += (bulletSpeed - r.speed) * Math.min(1, dt * 6);
+    const ahead = spline.sampleAtS((r.s + 22 / spline.totalLength) % 1);
+    const targetYaw = Math.atan2(ahead.pos.x - r.pos.x, ahead.pos.z - r.pos.z);
+    r.yaw += normalizeAngle(targetYaw - r.yaw) * Math.min(1, dt * 11);
+    r.visualSteer = 0;
+    r.wheelSpin = r.speed * dt * 2.2;
+    r.distanceTraveled += Math.abs(r.speed) * dt;
+    r.stuckTimer = 0;
+
+    const prevS = r.s;
+    r.pos.x += Math.sin(r.yaw) * r.speed * dt;
+    r.pos.z += Math.cos(r.yaw) * r.speed * dt;
+    const proj = spline.projectPoint(r.pos, r.sampleIdx);
+    r.lastProjection = proj;
+    r.sampleIdx = proj.sampleIdx;
+    r.s = proj.s;
+    r.antiGrav = proj.antiGrav;
+    const roadY = proj.center.y + proj.left.y * proj.lateral;
+    r.pos.y += (roadY + 0.85 - r.pos.y) * Math.min(1, dt * 12);
+    r.velY = 0;
+    r.grounded = true;
+    r.pitch += (-Math.asin(Math.max(-0.5, Math.min(0.5, proj.forward.y))) - r.pitch) * Math.min(1, dt * 10);
+    r.roll += (proj.bankRad * 0.65 - r.roll) * Math.min(1, dt * 10);
+
+    if (proj.s > 0.20 && proj.s < 0.35 && r.maxCheckpoint === 0) r.maxCheckpoint = 1;
+    else if (proj.s > 0.45 && proj.s < 0.60 && r.maxCheckpoint === 1) r.maxCheckpoint = 2;
+    else if (proj.s > 0.70 && proj.s < 0.85 && r.maxCheckpoint === 2) r.maxCheckpoint = 3;
+    else if (proj.s > 0.90 && proj.s < 0.99 && r.maxCheckpoint === 3) r.maxCheckpoint = 4;
+
+    if (prevS > 0.85 && proj.s < 0.15 && r.maxCheckpoint >= 3 && !r.finished) {
+      const lapTime = Math.max(1000, raceTimeMs - r.lapStartMs);
+      r.lapTimesMs.push(lapTime);
+      if (r.bestLapMs === 0 || lapTime < r.bestLapMs) r.bestLapMs = lapTime;
+      r.lapStartMs = raceTimeMs;
+      r.lap += 1;
+      r.maxCheckpoint = 0;
+      if (r.lap >= spline.track.laps) {
+        r.finished = true;
+        r.finishTimeMs = raceTimeMs;
+        r.bulletBillTimer = 0;
+        cb?.onFinish?.(r);
+      } else {
+        cb?.onLap?.(r, r.lap + 1, r.lap === spline.track.laps - 1);
+      }
+    }
+    r.totalProgress = r.finished ? 100 - r.finishTimeMs * 1e-6 : r.lap + r.s;
+    return;
+  }
+
   let effectiveMax = baseMaxSpeed * coinBonus;
-  if (isStar) effectiveMax *= 1.24;
-  if (isShrunk && !isStar) effectiveMax *= 0.68;
+  if (isStar) effectiveMax *= 1.25;
+  if (isShrunk && !isStar) effectiveMax *= 0.70;
 
   let boosting = false;
   if (r.boostTimer > 0) {
@@ -446,8 +527,19 @@ export function stepRacerPhysics(
     r.pos.z -= lz * r.driftDir * r.speed * 0.08 * dt;
   }
 
-  // Gravity
-  const grav = r.gliding ? -7.2 : -36.0;
+  // Gravity (with interactive Glider pitch control: brake = float higher, throttle = dive faster!)
+  let grav = -36.0;
+  if (r.gliding) {
+    if (input.brake > 0.1) {
+      grav = -3.8;
+      r.speed *= Math.max(0.85, 1 - dt * 0.25);
+    } else if (input.throttle > 0.1) {
+      grav = -11.5;
+      r.speed = Math.min(baseMaxSpeed * 1.18, r.speed + 8 * dt);
+    } else {
+      grav = -7.2;
+    }
+  }
   r.velY += grav * dt;
   r.pos.y += r.velY * dt;
 
@@ -457,6 +549,7 @@ export function stepRacerPhysics(
   r.lastProjection = proj;
   r.sampleIdx = proj.sampleIdx;
   r.s = proj.s;
+  r.antiGrav = proj.antiGrav;
 
   // Ground snap / landing
   const groundY = proj.center.y + proj.heightOffset * 0 + (proj.surface === 'void' ? -999 : 0);
@@ -518,12 +611,14 @@ export function stepRacerPhysics(
     r.speed = 0;
   }
 
-  // Align chassis pitch & roll smoothly to track normal + accel squat/brake dive
+  // Align chassis pitch & roll smoothly to track normal + anti-gravity bank + accel squat/brake dive
   const accelPitch = Math.max(-0.08, Math.min(0.08, -accelDelta * 0.0018));
-  const targetPitch = r.gliding ? -0.14 : -Math.asin(Math.max(-0.5, Math.min(0.5, proj.forward.y))) + accelPitch;
+  const gliderPitch = r.gliding ? (input.brake > 0.1 ? -0.26 : input.throttle > 0.1 ? 0.16 : -0.14) : 0;
+  const targetPitch = r.gliding ? gliderPitch : -Math.asin(Math.max(-0.5, Math.min(0.5, proj.forward.y))) + accelPitch;
+  const bankTilt = proj.bankRad * (r.antiGrav ? 0.9 : 0.45);
   const targetRoll = r.gliding
     ? -input.steer * 0.34
-    : (r.drifting ? r.driftDir * 0.16 : 0) + input.steer * 0.08 * speedRatio;
+    : bankTilt + (r.drifting ? r.driftDir * 0.16 : 0) + input.steer * 0.08 * speedRatio;
   r.pitch += (targetPitch - r.pitch) * Math.min(1, dt * 10);
   r.roll += (targetRoll - r.roll) * Math.min(1, dt * 10);
 

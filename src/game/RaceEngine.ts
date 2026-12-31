@@ -25,8 +25,9 @@ import {
 import { AIController } from './AIController';
 import { ItemNetworkAction, ItemSystem } from './ItemSystem';
 import { ITEMS, ItemId } from '../data/items';
+import { EventBus } from './EventBus';
 
-export type RaceMode = 'GP' | 'VS' | 'TT' | 'ONLINE';
+export type RaceMode = 'GP' | 'VS' | 'TT' | 'ONLINE' | 'SPLIT';
 
 export interface RaceParticipant {
   id: string;
@@ -124,6 +125,10 @@ export interface HUDState {
   spline: TrackSpline;
   racers: RacerState[];
   local: RacerState;
+  local2?: RacerState;
+  splitScreen?: boolean;
+  speedKmh2?: number;
+  mirrorEnabled?: boolean;
   raceTimeMs: number;
   countdownLabel: string;
   bannerText: string;
@@ -146,6 +151,15 @@ export class RaceEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private camera2: THREE.PerspectiveCamera | null = null;
+  private mirrorCam: THREE.PerspectiveCamera | null = null;
+  private mirrorEnabled = false;
+  public readonly events = new EventBus();
+  private hitStopTimer = 0;
+  private prevLocalRank = 1;
+  private cam2Pos = new THREE.Vector3();
+  private cam2Look = new THREE.Vector3();
+  private cam2Initialized = false;
   private sun: THREE.DirectionalLight;
   private sunOffset = new THREE.Vector3(75, 115, 55);
   private postFx: PostFXPipeline | null = null;
@@ -263,6 +277,14 @@ export class RaceEngine {
       0.2,
       1400
     );
+    if (config.mode === 'SPLIT') {
+      const sw = container.clientWidth || window.innerWidth;
+      const sh = Math.max(1, (container.clientHeight || window.innerHeight) * 0.5);
+      this.camera.aspect = sw / sh;
+      this.camera.updateProjectionMatrix();
+      this.camera2 = new THREE.PerspectiveCamera(62, sw / sh, 0.2, 1400);
+    }
+    this.mirrorCam = new THREE.PerspectiveCamera(68, 2.8, 0.2, 420);
 
     // Bespoke per-biome lighting for all 8 tracks (vibrant daylight, moonlit, underwater, lava & cosmic!)
     const lightCfg: Record<string, { hemiSky: number; hemiGround: number; hemiInt: number; sunColor: number; sunInt: number; exposure: number; bloom: number }> = {
@@ -298,13 +320,16 @@ export class RaceEngine {
     this.scene.add(sun.target);
     this.sun = sun;
 
-    // Selective HDR Bloom PostFX (enabled on Medium/High, safe WebGL fallback on Low!)
-    this.postFx = new PostFXPipeline(this.renderer, this.scene, this.camera, {
-      enabled: s.graphicsQuality !== 'low',
-      bloomStrength: lc.bloom,
-      bloomRadius: 0.5,
-      bloomThreshold: 0.88,
-    });
+    // Selective HDR Bloom PostFX (enabled on Medium/High in single-player; direct dual viewport in SPLIT!)
+    this.postFx =
+      config.mode !== 'SPLIT'
+        ? new PostFXPipeline(this.renderer, this.scene, this.camera, {
+            enabled: s.graphicsQuality !== 'low',
+            bloomStrength: lc.bloom,
+            bloomRadius: 0.5,
+            bloomThreshold: 0.88,
+          })
+        : null;
 
     this.spline = new TrackSpline(trackDef);
     this.builtTrack = buildTrackScene(this.spline);
@@ -321,11 +346,29 @@ export class RaceEngine {
       onRouletteLock: () => this.audio.playItemLock(),
       onShellFire: () => this.audio.playShellFire(),
       onBounce: () => this.audio.playBounce(),
-      onHit: (r) => {
+      onHit: (r, kind) => {
+        this.events.emit('OnKartHit', { racerId: r.id, kind, isLocal: r.isLocal });
         if (r.isLocal) {
           this.audio.playHit();
+          this.hitStopTimer = 0.08;
           this.camTrauma = Math.min(1, this.camTrauma + 0.65);
-          this.input.pulseHaptics(0.85, 220);
+          this.input.pulseHaptics(0.85, 220, r.localPlayerIndex ?? 0);
+        }
+      },
+      onShieldBlock: (r) => {
+        this.events.emit('OnShieldBlock', { racerId: r.id, isLocal: r.isLocal });
+        if (r.isLocal) {
+          this.audio.playBounce();
+          this.showBanner('BLOCKED!', '#38bdf8', 0.9);
+          this.input.pulseHaptics(0.45, 90, r.localPlayerIndex ?? 0);
+        }
+      },
+      onBulletBill: (r) => {
+        this.events.emit('OnBulletBill', { racerId: r.id, isLocal: r.isLocal });
+        if (r.isLocal) {
+          this.audio.playBoost('rocket');
+          this.showBanner('BULLET BILL!', '#ff6b00', 1.4);
+          this.camTrauma = Math.min(1, this.camTrauma + 0.55);
         }
       },
       onExplosion: (pos) => {
@@ -420,6 +463,33 @@ export class RaceEngine {
           loadout: this.config.localLoadout,
         },
       ];
+    } else if (this.config.mode === 'SPLIT') {
+      const aiLoadouts = buildAIRivalLoadouts(this.config.localLoadout, 7);
+      const p2Loadout = aiLoadouts[0];
+      list = aiLoadouts.slice(1).map((ld, i) => ({
+        id: `ai_${i}`,
+        name: getCharacter(ld.characterId).name,
+        isLocal: false,
+        isAI: true,
+        isRemote: false,
+        loadout: ld,
+      }));
+      list.splice(4, 0, {
+        id: 'local',
+        name: `${this.config.localName} (P1)`,
+        isLocal: true,
+        isAI: false,
+        isRemote: false,
+        loadout: this.config.localLoadout,
+      });
+      list.splice(5, 0, {
+        id: 'local2',
+        name: `${getCharacter(p2Loadout.characterId).name} (P2)`,
+        isLocal: true,
+        isAI: false,
+        isRemote: false,
+        loadout: p2Loadout,
+      });
     } else {
       const aiLoadouts = buildAIRivalLoadouts(this.config.localLoadout, 7);
       list = aiLoadouts.map((ld, i) => ({
@@ -452,6 +522,8 @@ export class RaceEngine {
         gridSlot: slot,
         spline: this.spline,
       });
+      if (p.id === 'local') r.localPlayerIndex = 0;
+      else if (p.id === 'local2') r.localPlayerIndex = 1;
       if (this.config.mode === 'TT' && r.isLocal) {
         r.heldItem = 'triple_mushroom';
         r.itemCharges = 3;
@@ -581,7 +653,7 @@ export class RaceEngine {
         bestLapMs: localBestLap,
         loadout: this.config.localLoadout,
         cc: this.config.cc,
-        mode: this.config.mode,
+        mode: this.config.mode === 'SPLIT' ? 'VS' : this.config.mode,
       });
       isNewBest = lbRes.isNewBest;
       leaderboardRank = lbRes.rank;
@@ -590,7 +662,7 @@ export class RaceEngine {
     this.config.onFinishRace({
       trackId: this.config.trackId,
       cc: this.config.cc,
-      mode: this.config.mode,
+      mode: this.config.mode === 'SPLIT' ? 'VS' : this.config.mode,
       rows: finishRows,
       isNewBest,
       leaderboardRank,
@@ -643,8 +715,15 @@ export class RaceEngine {
   private onResize = () => {
     const w = this.container.clientWidth || window.innerWidth;
     const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    if (this.config.mode === 'SPLIT' && this.camera2) {
+      this.camera.aspect = w / Math.max(1, h * 0.5);
+      this.camera.updateProjectionMatrix();
+      this.camera2.aspect = w / Math.max(1, h * 0.5);
+      this.camera2.updateProjectionMatrix();
+    } else {
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+    }
     this.renderer.setSize(w, h);
     this.postFx?.setSize(w, h);
   };
@@ -656,27 +735,42 @@ export class RaceEngine {
       this.lastFrameTime = now;
       const frameDt = Math.min(0.08, Math.max(0.001, rawDt));
 
-      const localInput = this.input.poll();
+      let localInput: ReturnType<InputManager['poll']>;
+      let localInput2: ReturnType<InputManager['poll']> | null = null;
+      if (this.config.mode === 'SPLIT') {
+        const pair = this.input.pollSplitPair();
+        localInput = pair[0];
+        localInput2 = pair[1];
+      } else {
+        localInput = this.input.poll();
+        if (localInput.mirrorToggleJustPressed) {
+          this.mirrorEnabled = !this.mirrorEnabled;
+        }
+      }
       if (localInput.pauseJustPressed) {
         this.togglePause();
       }
 
       if (!this.paused) {
-        // Deterministic fixed-timestep physics accumulator (60Hz, max 4 substeps per frame)
-        this.simAccumulator += frameDt;
-        let substeps = 0;
-        while (this.simAccumulator >= RaceEngine.FIXED_DT && substeps < 4) {
-          this.elapsedClock += RaceEngine.FIXED_DT;
-          this.stepSimulation(RaceEngine.FIXED_DT, localInput);
-          this.simAccumulator -= RaceEngine.FIXED_DT;
-          substeps++;
+        if (this.hitStopTimer > 0) {
+          this.hitStopTimer = Math.max(0, this.hitStopTimer - frameDt);
+        } else {
+          // Deterministic fixed-timestep physics accumulator (60Hz, max 4 substeps per frame)
+          this.simAccumulator += frameDt;
+          let substeps = 0;
+          while (this.simAccumulator >= RaceEngine.FIXED_DT && substeps < 4) {
+            this.elapsedClock += RaceEngine.FIXED_DT;
+            this.stepSimulation(RaceEngine.FIXED_DT, localInput, localInput2);
+            this.simAccumulator -= RaceEngine.FIXED_DT;
+            substeps++;
+          }
+          if (substeps === 4) this.simAccumulator = 0;
         }
-        if (substeps === 4) this.simAccumulator = 0;
       } else {
         this.audio.updateEngine(0, false, false, true);
       }
 
-      const local = this.racers.find((r) => r.isLocal);
+      const local = this.racers.find((r) => r.id === 'local') ?? this.racers.find((r) => r.isLocal);
       if (local) {
         bugSnap.recordFrame({
           dtMs: frameDt * 1000,
@@ -697,16 +791,74 @@ export class RaceEngine {
         });
       }
 
-      this.updateCamera(frameDt, localInput.lookBack);
-      // Player-following crisp 2048px directional shadow frustum!
-      if (local && this.renderer.shadowMap.enabled) {
-        this.sun.target.position.copy(local.pos);
-        this.sun.position.copy(local.pos).add(this.sunOffset);
-      }
-      if (this.postFx) {
-        this.postFx.render();
-      } else {
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+
+      if (this.config.mode === 'SPLIT' && this.camera2) {
+        const local2 = this.racers.find((r) => r.id === 'local2');
+        this.updateCamera(frameDt, localInput.lookBack);
+        if (local2) {
+          this.updateSecondaryCamera(local2, this.camera2, frameDt, Boolean(localInput2?.lookBack));
+        }
+        if (local && this.renderer.shadowMap.enabled) {
+          this.sun.target.position.copy(local.pos);
+          this.sun.position.copy(local.pos).add(this.sunOffset);
+        }
+        const halfH = Math.floor(h * 0.5);
+        this.renderer.setScissorTest(true);
+        // Top half: Player 1
+        this.renderer.setViewport(0, halfH, w, h - halfH);
+        this.renderer.setScissor(0, halfH, w, h - halfH);
         this.renderer.render(this.scene, this.camera);
+        // Bottom half: Player 2 (reuse shadow map already rendered for Player 1)
+        this.renderer.setViewport(0, 0, w, halfH);
+        this.renderer.setScissor(0, 0, w, halfH);
+        const prevShadowAutoSplit = this.renderer.shadowMap.autoUpdate;
+        this.renderer.shadowMap.autoUpdate = false;
+        this.renderer.render(this.scene, this.camera2);
+        this.renderer.shadowMap.autoUpdate = prevShadowAutoSplit;
+        this.renderer.setScissorTest(false);
+        this.renderer.setViewport(0, 0, w, h);
+      } else {
+        this.updateCamera(frameDt, localInput.lookBack);
+        if (local && this.renderer.shadowMap.enabled) {
+          this.sun.target.position.copy(local.pos);
+          this.sun.position.copy(local.pos).add(this.sunOffset);
+        }
+        if (this.postFx) {
+          this.postFx.render();
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
+        // Live Rear-View Mirror PiP (toggle with M)
+        if (this.mirrorEnabled && this.mirrorCam && local && !this.predator?.active) {
+          const mw = Math.min(280, Math.floor(w * 0.26));
+          const mh = 86;
+          const mx = Math.floor((w - mw) * 0.5);
+          const my = h - mh - 18;
+          this.mirrorCam.aspect = mw / mh;
+          this.mirrorCam.updateProjectionMatrix();
+          this.mirrorCam.position.set(
+            local.pos.x + Math.sin(local.yaw) * 0.8,
+            local.pos.y + 2.8,
+            local.pos.z + Math.cos(local.yaw) * 0.8
+          );
+          this.mirrorCam.lookAt(
+            local.pos.x - Math.sin(local.yaw) * 28,
+            local.pos.y + 1.8,
+            local.pos.z - Math.cos(local.yaw) * 28
+          );
+          this.renderer.setScissorTest(true);
+          this.renderer.setViewport(mx, my, mw, mh);
+          this.renderer.setScissor(mx, my, mw, mh);
+          this.renderer.clearDepth();
+          const prevShadowAutoMirror = this.renderer.shadowMap.autoUpdate;
+          this.renderer.shadowMap.autoUpdate = false;
+          this.renderer.render(this.scene, this.mirrorCam);
+          this.renderer.shadowMap.autoUpdate = prevShadowAutoMirror;
+          this.renderer.setScissorTest(false);
+          this.renderer.setViewport(0, 0, w, h);
+        }
       }
       this.emitHUD();
 
@@ -719,7 +871,11 @@ export class RaceEngine {
     }
   };
 
-  private stepSimulation(dt: number, localInput: ReturnType<InputManager['poll']>): void {
+  private stepSimulation(
+    dt: number,
+    localInput: ReturnType<InputManager['poll']>,
+    localInput2: ReturnType<InputManager['poll']> | null = null
+  ): void {
     const countdownActive = this.countdownTimer > 0;
     if (countdownActive) {
       this.countdownTimer -= dt;
@@ -815,18 +971,46 @@ export class RaceEngine {
         continue;
       }
 
-      const inp = r.finished || (r.isLocal && (this.botMode || this.predator?.active))
-        ? this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive)
-        : r.isLocal
-          ? localInput
-          : this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive);
+      const isP2 = r.localPlayerIndex === 1;
+      const inp =
+        r.finished || (r.isLocal && (this.botMode || (!isP2 && this.predator?.active)))
+          ? this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive)
+          : r.isLocal
+            ? (isP2 && localInput2 ? localInput2 : localInput)
+            : this.ai.computeInput(r, this.spline, this.racers, this.builtTrack.itemBoxes, this.itemSystem.hazards, leaderProgress, countdownActive);
 
-      if (!countdownActive && inp.itemJustPressed && !r.finished && !(r.isLocal && this.predator?.active)) {
-        if (r.isLocal && (r.heldItem || r.rouletteTimer > 0)) {
-          this.input.consumeItemBuffer();
-          if (r.heldItem) bugSnap.telemetry.itemsUsed += 1;
+      // Rear-guard trailing item shield (hold Item button for trail-able items; release to fire/drop!)
+      const canTrailHeld = Boolean(r.heldItem && ITEMS[r.heldItem].canTrail);
+      if (!countdownActive && !r.finished && !(r.isLocal && !isP2 && this.predator?.active)) {
+        if (r.isLocal && canTrailHeld) {
+          if (inp.itemHeld) {
+            r.trailingShield = true;
+          } else if (inp.itemJustReleased && r.trailingShield) {
+            r.trailingShield = false;
+            this.input.consumeItemBuffer();
+            if (r.heldItem) {
+              bugSnap.telemetry.itemsUsed += 1;
+              this.events.emit('OnItemUsed', { racerId: r.id, itemId: r.heldItem, isLocal: true });
+            }
+            this.itemSystem.useItem(r, this.racers, inp.lookBack);
+          } else {
+            r.trailingShield = false;
+          }
+        } else if (inp.itemJustPressed) {
+          r.trailingShield = false;
+          if (r.isLocal && (r.heldItem || r.rouletteTimer > 0)) {
+            this.input.consumeItemBuffer();
+            if (r.heldItem) {
+              bugSnap.telemetry.itemsUsed += 1;
+              this.events.emit('OnItemUsed', { racerId: r.id, itemId: r.heldItem, isLocal: true });
+            }
+          }
+          this.itemSystem.useItem(r, this.racers, inp.lookBack);
+        } else {
+          r.trailingShield = false;
         }
-        this.itemSystem.useItem(r, this.racers, inp.lookBack);
+      } else {
+        r.trailingShield = false;
       }
 
       stepRacerPhysics(r, inp, this.spline, this.config.cc, dt, this.raceTimeMs, countdownActive, {
@@ -862,7 +1046,8 @@ export class RaceEngine {
         },
         onGliderOpen: (rx) => rx.isLocal && this.audio.playGliderOpen(),
         onLap: (rx, newLap, isFinal) => {
-          if (rx.isLocal) {
+          this.events.emit('OnLapCompleted', { racerId: rx.id, lap: newLap, isFinal, lapTimeMs: rx.lapTimesMs[rx.lapTimesMs.length - 1] ?? 0 });
+          if (rx.isLocal && rx.localPlayerIndex !== 1) {
             logger.info('RACE', `Lap ${newLap}/${this.spline.track.laps}${isFinal ? ' (FINAL)' : ''}`);
             this.audio.playLap(isFinal);
             if (isFinal) {
@@ -927,14 +1112,48 @@ export class RaceEngine {
           b.pos.x += nx * overlap * bShare * 2;
           b.pos.z += nz * overlap * bShare * 2;
 
-          if (a.starTimer > 0 && b.starTimer <= 0 && b.invulnTimer <= 0) {
+          if (a.bulletBillTimer > 0 && b.bulletBillTimer <= 0 && b.starTimer <= 0 && b.invulnTimer <= 0) {
+            b.spinoutTimer = 1.35;
+            b.hitSpinTotal = Math.PI * 4;
+            b.velY = Math.max(b.velY, 9.5);
+            b.invulnTimer = 1.6;
+            b.speed *= 0.25;
+            const dropN = Math.min(3, b.coins);
+            b.coins -= dropN;
+            if (dropN > 0) this.itemSystem.dropCoins(b.pos, dropN, b.sampleIdx);
+          } else if (b.bulletBillTimer > 0 && a.bulletBillTimer <= 0 && a.starTimer <= 0 && a.invulnTimer <= 0) {
+            a.spinoutTimer = 1.35;
+            a.hitSpinTotal = Math.PI * 4;
+            a.velY = Math.max(a.velY, 9.5);
+            a.invulnTimer = 1.6;
+            a.speed *= 0.25;
+            const dropN = Math.min(3, a.coins);
+            a.coins -= dropN;
+            if (dropN > 0) this.itemSystem.dropCoins(a.pos, dropN, a.sampleIdx);
+          } else if (a.starTimer > 0 && b.starTimer <= 0 && b.invulnTimer <= 0) {
             b.spinoutTimer = 1.0;
+            b.hitSpinTotal = Math.PI * 4;
             b.invulnTimer = 1.4;
             b.speed *= 0.3;
           } else if (b.starTimer > 0 && a.starTimer <= 0 && a.invulnTimer <= 0) {
             a.spinoutTimer = 1.0;
+            a.hitSpinTotal = Math.PI * 4;
             a.invulnTimer = 1.4;
             a.speed *= 0.3;
+          } else if ((a.antiGrav || b.antiGrav) && a.spinBoostCooldown <= 0 && b.spinBoostCooldown <= 0 && !countdownActive) {
+            // Anti-Gravity Spin Boost on contact!
+            a.spinBoostCooldown = 1.6;
+            b.spinBoostCooldown = 1.6;
+            triggerBoost(a, 0.85, 0.24, 0x00f5ff);
+            triggerBoost(b, 0.85, 0.24, 0x00f5ff);
+            const mid = a.pos.clone().lerp(b.pos, 0.5).add(new THREE.Vector3(0, 1.2, 0));
+            this.particles.burst(mid, 0x00f5ff, 14, 12, 0.9);
+            const involvesLocal = a.isLocal || b.isLocal;
+            this.events.emit('OnSpinBoost', { racerA: a.id, racerB: b.id, involvesLocal });
+            if (involvesLocal) {
+              this.audio.playBoost('pad');
+              this.showBanner('SPIN BOOST!', '#00f5ff', 0.95);
+            }
           }
         }
       }
@@ -993,9 +1212,13 @@ export class RaceEngine {
       }
     }
 
-    // Update live rankings (1..N)
+    // Update live rankings (1..N) and emit OnRankChanged
     const sorted = [...this.racers].sort((a, b) => b.totalProgress - a.totalProgress);
     sorted.forEach((r, idx) => (r.rank = idx + 1));
+    if (local.rank !== this.prevLocalRank) {
+      this.events.emit('OnRankChanged', { racerId: local.id, prevRank: this.prevLocalRank, newRank: local.rank, isLocal: true });
+      this.prevLocalRank = local.rank;
+    }
 
     // Update world pickups, hazards, track animations & particles
     this.builtTrack.update(this.elapsedClock, dt);
@@ -1011,17 +1234,28 @@ export class RaceEngine {
       km.root.position.copy(r.pos);
       km.root.rotation.set(0, r.yaw, 0);
 
-      const scale = r.shrunkTimer > 0 && r.starTimer <= 0 ? 0.56 : 1.0;
+      const scale = r.shrunkTimer > 0 && r.starTimer <= 0 && r.bulletBillTimer <= 0 ? 0.56 : 1.0;
       km.root.scale.setScalar(scale);
 
-      const spinVisual = r.spinoutTimer > 0 ? r.spinoutTimer * 12 : r.trickTimer > 0 ? r.trickTimer * Math.PI * 3 : r.driftVisualAngle;
+      const spinVisual =
+        r.spinoutTimer > 0
+          ? r.spinoutTimer * (r.hitSpinTotal / 1.25)
+          : r.trickTimer > 0
+            ? r.trickTimer * Math.PI * 3
+            : r.driftVisualAngle;
       km.bodyPivot.position.y = r.suspOffset;
       km.bodyPivot.rotation.set(r.pitch, spinVisual, r.roll);
       km.setWheelAnim(r.visualSteer, r.wheelSpin);
       km.setGliderOpen(r.gliderOpenAmt);
       km.setBoostFlame(r.boostTimer > 0 ? 1.0 : 0, r.boostColor);
       km.setStarEffect(r.starTimer > 0, this.elapsedClock);
-      km.setHeldTrailItem(r.heldItem);
+      km.setBulletBillEffect(r.bulletBillTimer > 0, this.elapsedClock);
+      km.setAntiGrav(r.antiGravAmt);
+      km.setRescueDrone(r.respawnTimer > 0, this.elapsedClock);
+      const orbitKind =
+        r.heldItem === 'triple_shells' || r.heldItem === 'triple_mines' ? r.heldItem : null;
+      km.setOrbitItems(orbitKind, r.itemCharges, this.elapsedClock);
+      km.setHeldTrailItem(r.trailingShield ? r.heldItem : null);
 
       // Anchor contact shadow directly on the road plane below kart
       const groundY = r.lastProjection.center.y + r.lastProjection.left.y * r.lastProjection.lateral;
@@ -1034,6 +1268,17 @@ export class RaceEngine {
       if (r.boostTimer > 0 && Math.random() < 0.5) {
         const back = new THREE.Vector3(-Math.sin(r.yaw) * 1.9, 0.7, -Math.cos(r.yaw) * 1.9).add(r.pos);
         this.particles.spawn({ pos: back, color: r.boostColor, size: 0.65, maxAge: 0.25, gravity: 1 });
+      }
+      // Heavy off-road tire kick-up particles!
+      if (r.onOffroad && r.grounded && Math.abs(r.speed) > 10 && Math.random() < 0.45) {
+        const dustColor =
+          this.spline.track.theme === 'snow' ? 0xf8fafc : this.spline.track.theme === 'farm' ? 0xca8a04 : 0x65a30d;
+        const back = new THREE.Vector3(
+          -Math.sin(r.yaw) * 1.7 + (Math.random() - 0.5) * 1.6,
+          0.35,
+          -Math.cos(r.yaw) * 1.7 + (Math.random() - 0.5) * 1.6
+        ).add(r.pos);
+        this.particles.spawn({ pos: back, vel: new THREE.Vector3(0, 3.2, 0), color: dustColor, size: 0.62, maxAge: 0.35, gravity: -9 });
       }
     }
 
@@ -1334,17 +1579,48 @@ export class RaceEngine {
     }
     this.camera.lookAt(this.camLook);
 
-    // Layer 4: smooth velocity-coupled dynamic FOV
+    // Layer 4: smooth velocity-coupled dynamic FOV (60 -> 80 deg for strong speed sensation!)
     const speedNorm = Math.min(1, Math.abs(local.speed) / 55);
     const targetFov = dyn
-      ? local.boostTimer > 0
-        ? 76
-        : local.gliding
-          ? 70
-          : 60 + speedNorm * 6
+      ? local.bulletBillTimer > 0
+        ? 82
+        : local.boostTimer > 0
+          ? 78
+          : local.gliding
+            ? 72
+            : 60 + speedNorm * 10
       : 62;
     this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
     this.camera.updateProjectionMatrix();
+  }
+
+  private updateSecondaryCamera(r: RacerState, cam: THREE.PerspectiveCamera, dt: number, lookBack: boolean): void {
+    const dirSign = lookBack ? -1 : 1;
+    const dist = r.gliding ? 11.8 : 9.4;
+    const height = r.gliding ? 5.6 : 4.4;
+    const desiredPos = new THREE.Vector3(
+      r.pos.x - Math.sin(r.yaw) * dist * dirSign,
+      r.pos.y + height,
+      r.pos.z - Math.cos(r.yaw) * dist * dirSign
+    );
+    const desiredLook = new THREE.Vector3(
+      r.pos.x + Math.sin(r.yaw) * 6.8 * dirSign,
+      r.pos.y + 1.85,
+      r.pos.z + Math.cos(r.yaw) * 6.8 * dirSign
+    );
+    if (!this.cam2Initialized) {
+      this.cam2Pos.copy(desiredPos);
+      this.cam2Look.copy(desiredLook);
+      this.cam2Initialized = true;
+    } else {
+      this.cam2Pos.lerp(desiredPos, Math.min(1, dt * (lookBack ? 18 : 9)));
+      this.cam2Look.lerp(desiredLook, Math.min(1, dt * 14));
+    }
+    cam.position.copy(this.cam2Pos);
+    cam.lookAt(this.cam2Look);
+    const targetFov = r.bulletBillTimer > 0 ? 82 : r.boostTimer > 0 ? 78 : 60 + Math.min(1, Math.abs(r.speed) / 55) * 10;
+    cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 6);
+    cam.updateProjectionMatrix();
   }
 
   // ===== Sandbox / Debug Helpers (F1 Menu) =====
@@ -1456,7 +1732,7 @@ export class RaceEngine {
       bestLapMs: local.bestLapMs || Math.round(local.finishTimeMs / this.spline.track.laps),
       loadout: this.config.localLoadout,
       cc: this.config.cc,
-      mode: this.config.mode,
+      mode: this.config.mode === 'SPLIT' ? 'VS' : this.config.mode,
     });
 
     if (this.config.mode === 'TT' && this.ghostRecordSamples.length > 10) {
@@ -1473,7 +1749,7 @@ export class RaceEngine {
     this.config.onFinishRace({
       trackId: this.config.trackId,
       cc: this.config.cc,
-      mode: this.config.mode,
+      mode: this.config.mode === 'SPLIT' ? 'VS' : this.config.mode,
       rows,
       isNewBest: lbRes.isNewBest,
       leaderboardRank: lbRes.rank,
@@ -1513,11 +1789,16 @@ export class RaceEngine {
       };
     }
 
+    const local2 = this.racers.find((r) => r.id === 'local2');
     this.config.onHUDUpdate?.({
       track: this.spline.track,
       spline: this.spline,
       racers: this.racers,
       local,
+      local2,
+      splitScreen: this.config.mode === 'SPLIT',
+      speedKmh2: local2 ? Math.round(Math.abs(local2.speed) * 3.15) : undefined,
+      mirrorEnabled: this.mirrorEnabled && this.config.mode !== 'SPLIT' && !this.predator?.active,
       raceTimeMs: this.raceTimeMs,
       countdownLabel,
       bannerText: this.bannerText,
@@ -1546,6 +1827,7 @@ export class RaceEngine {
     this.audio.stopEngine();
     this.audio.setMusicOverride(null);
     this.audio.setFinalLap(false);
+    this.events.clear();
     this.input.dispose();
     this.itemSystem.clear();
     this.builtTrack.dispose();

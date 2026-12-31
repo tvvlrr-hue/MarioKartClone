@@ -79,6 +79,9 @@ function sanitizeAIRacers(rawList) {
 function emptyRoomState(roomCode = "") {
   return {
     roomCode,
+    roomName: "",
+    description: "",
+    maxPlayers: MAX_PLAYERS,
     trackId: "sunburst",
     cc: 150,
     fillAI: true,
@@ -102,6 +105,8 @@ export class RoomDirectoryDO extends DurableObject {
         CREATE TABLE IF NOT EXISTS rooms (
           room_code TEXT PRIMARY KEY,
           host_name TEXT NOT NULL,
+          room_name TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
           track_id TEXT NOT NULL,
           cc INTEGER NOT NULL,
           player_count INTEGER NOT NULL,
@@ -110,6 +115,13 @@ export class RoomDirectoryDO extends DurableObject {
           updated_at INTEGER NOT NULL
         )
       `);
+      // Idempotent migrations for existing live DO SQLite tables
+      try {
+        this.ctx.storage.sql.exec("ALTER TABLE rooms ADD COLUMN room_name TEXT NOT NULL DEFAULT ''");
+      } catch {}
+      try {
+        this.ctx.storage.sql.exec("ALTER TABLE rooms ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+      } catch {}
     });
   }
 
@@ -122,7 +134,7 @@ export class RoomDirectoryDO extends DurableObject {
     this._prune(now);
     const rows = this.ctx.storage.sql
       .exec(
-        `SELECT room_code, host_name, track_id, cc, player_count, max_players, in_race
+        `SELECT room_code, host_name, room_name, description, track_id, cc, player_count, max_players, in_race
          FROM rooms
          ORDER BY in_race ASC, player_count DESC, updated_at DESC
          LIMIT ?`,
@@ -132,6 +144,8 @@ export class RoomDirectoryDO extends DurableObject {
     return rows.map((r) => ({
       roomCode: r.room_code,
       hostName: r.host_name,
+      roomName: r.room_name || `${r.host_name}'s Room`,
+      description: r.description || "",
       trackId: r.track_id,
       cc: sanitizeCC(r.cc),
       playerCount: Number(r.player_count),
@@ -147,17 +161,21 @@ export class RoomDirectoryDO extends DurableObject {
     if (!ROOM_CODE_RE.test(roomCode)) return { ok: false };
 
     const hostName = cleanText(room?.hostName, 18) || "Host";
+    const roomName = cleanText(room?.roomName, 36) || `${hostName}'s Room`;
+    const description = cleanText(room?.description, 96);
     const trackId = cleanText(room?.trackId, 32) || "sunburst";
     const cc = sanitizeCC(room?.cc);
-    const maxPlayers = MAX_PLAYERS;
+    const maxPlayers = Math.max(2, Math.min(MAX_PLAYERS, Number(room?.maxPlayers) || MAX_PLAYERS));
     const playerCount = Math.max(1, Math.min(maxPlayers, Number(room?.playerCount) || 1));
     const inRace = room?.inRace ? 1 : 0;
 
     this.ctx.storage.sql.exec(
-      `INSERT INTO rooms (room_code, host_name, track_id, cc, player_count, max_players, in_race, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO rooms (room_code, host_name, room_name, description, track_id, cc, player_count, max_players, in_race, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(room_code) DO UPDATE SET
          host_name=excluded.host_name,
+         room_name=excluded.room_name,
+         description=excluded.description,
          track_id=excluded.track_id,
          cc=excluded.cc,
          player_count=excluded.player_count,
@@ -166,6 +184,8 @@ export class RoomDirectoryDO extends DurableObject {
          updated_at=excluded.updated_at`,
       roomCode,
       hostName,
+      roomName,
+      description,
       trackId,
       cc,
       playerCount,
@@ -291,6 +311,9 @@ export class RaceRoomDO extends DurableObject {
             ...parsed,
             players: Array.isArray(parsed.players) ? parsed.players : [],
             aiRacers: Array.isArray(parsed.aiRacers) ? parsed.aiRacers : [],
+            roomName: typeof parsed.roomName === "string" ? cleanText(parsed.roomName, 36) : "",
+            description: typeof parsed.description === "string" ? cleanText(parsed.description, 96) : "",
+            maxPlayers: Math.max(2, Math.min(MAX_PLAYERS, Number(parsed.maxPlayers) || MAX_PLAYERS)),
             raceStartedAt: Number.isFinite(parsed.raceStartedAt) ? Number(parsed.raceStartedAt) : null,
             raceFinishes: parsed.raceFinishes && typeof parsed.raceFinishes === "object" && !Array.isArray(parsed.raceFinishes)
               ? parsed.raceFinishes
@@ -365,9 +388,12 @@ export class RaceRoomDO extends DurableObject {
           await dir.upsertRoom({
             roomCode: state.roomCode,
             hostName: host?.name || "Host",
+            roomName: state.roomName,
+            description: state.description,
             trackId: state.trackId,
             cc: state.cc,
             playerCount: state.players.length,
+            maxPlayers: state.maxPlayers,
             inRace: state.inRace,
           });
         }
@@ -471,14 +497,18 @@ export class RaceRoomDO extends DurableObject {
           this._sendErrorAndClose(ws, "Race already in progress.", 4003);
           return;
         }
-        if (state.players.length >= MAX_PLAYERS) {
-          this._sendErrorAndClose(ws, "Room is full (8/8).", 4002);
+        if (state.players.length >= state.maxPlayers) {
+          this._sendErrorAndClose(ws, `Room is full (${state.maxPlayers}/${state.maxPlayers}).`, 4002);
           return;
         }
 
+        const cleanName = cleanText(msg.name, 18) || "Racer";
         const isFirst = state.players.length === 0;
         if (isFirst) {
           state.roomCode = roomCode;
+          state.roomName = cleanText(msg.roomName, 36) || `${cleanName}'s Room`;
+          state.description = cleanText(msg.description, 96);
+          state.maxPlayers = Math.max(2, Math.min(MAX_PLAYERS, Number(msg.maxPlayers) || MAX_PLAYERS));
           state.trackId = cleanText(msg.trackId, 32) || "sunburst";
           state.cc = sanitizeCC(msg.cc);
           state.fillAI = msg.fillAI !== false;
@@ -491,7 +521,7 @@ export class RaceRoomDO extends DurableObject {
 
         state.players.push({
           id: playerId,
-          name: cleanText(msg.name, 18) || "Racer",
+          name: cleanName,
           loadout: sanitizeLoadout(msg.loadout),
           isHost: isFirst,
           ready: true,
@@ -509,6 +539,15 @@ export class RaceRoomDO extends DurableObject {
 
     if (msg.type === "settings") {
       if (!sender.isHost) return;
+      if (typeof msg.roomName === "string") {
+        const cleaned = cleanText(msg.roomName, 36);
+        state.roomName = cleaned || `${sender.name}'s Room`;
+      }
+      if (typeof msg.description === "string") state.description = cleanText(msg.description, 96);
+      if (msg.maxPlayers !== undefined) {
+        const minCap = Math.max(2, state.players.length);
+        state.maxPlayers = Math.max(minCap, Math.min(MAX_PLAYERS, Number(msg.maxPlayers) || MAX_PLAYERS));
+      }
       if (typeof msg.trackId === "string") state.trackId = cleanText(msg.trackId, 32) || state.trackId;
       if (msg.cc !== undefined) state.cc = sanitizeCC(msg.cc);
       if (typeof msg.fillAI === "boolean") state.fillAI = msg.fillAI;
@@ -765,7 +804,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/api/health") {
-      return jsonResp({ ok: true, service: "shellshock-gp", version: "2.1.0" });
+      return jsonResp({ ok: true, service: "shellshock-gp", version: "2.2.0" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/rooms") {

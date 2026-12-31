@@ -9,8 +9,9 @@
 * **Mode:** Improve Existing Game (In-Place Upgrade — preserving all existing features)
 * **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + Cloudflare Workers + SQLite Durable Objects (`RoomDirectoryDO` + `RaceRoomDO`)
 * **Live Hosted URL:** `https://shellshock-gp.project-json.workers.dev` (Workers Static Assets + Edge WebSockets + Public Room Browser)
-* **Rendering Pipeline (`v2.1.0`):** Selective HDR `UnrealBloomPass` (`src/rendering/PostFX.ts`), bespoke lighting across all 8 tracks, 2048×2048 player-following shadows, sculpted 3D wheel arches/diffusers/exhausts/LED bars/cockpits/Superbike, 360° chibi world leaders, 1024×1024 PBR biome roads, 512×512 terrain textures, 1024×512 PMREM env maps, skies/clouds/truss gantries/waving banners, and additive radial glow particles.
-* **Audio Pipeline (`v2.1.0`):** 16 real studio-produced open-source music tracks (including Final Lap `_fast` variants) + 21 SFX clips from **SuperTuxKart** (`public/audio/music/*.mp3`, `public/audio/sfx/*.mp3`, `public/audio/CREDITS.md`), streamed with CORS via Cloudflare Edge `/audio/*` (`publicDir: false` keeps standalone `release/ShellshockGP.html` ~933 KB!). Real looping `engine.mp3` & `skid.mp3` with automatic Web Audio synth fallback if offline.
+* **Rendering Pipeline (`v2.2.0`):** Selective HDR `UnrealBloomPass` (`src/rendering/PostFX.ts`) for single-player + direct dual-viewport `setViewport`/`setScissor` pass for `2P Split-Screen` (single shadow-map render reused across both split viewports and the live Rear-View Mirror `M`), bespoke lighting across all 8 tracks, 2048×2048 player-following shadows, sculpted 3D wheel arches/diffusers/exhausts/LED bars/cockpits/Superbike, 360° chibi world leaders, 1024×1024 PBR biome roads, 512×512 terrain textures, 1024×512 PMREM env maps, skies/clouds/truss gantries/waving banners, and additive radial glow particles.
+* **Architecture Rulebook & Event Bus (`v2.2.0`):** `AGENTS.md` + typed `EventBus` (`src/game/EventBus.ts`: `OnItemUsed`, `OnLapCompleted`, `OnKartHit`, `OnRankChanged`, `OnSpinBoost`, `OnBulletBill`, `OnShieldBlock`).
+* **Audio Pipeline (`v2.1.0`):** 16 real studio-produced open-source music tracks (including Final Lap `_fast` variants) + 21 SFX clips from **SuperTuxKart** (`public/audio/music/*.mp3`, `public/audio/sfx/*.mp3`, `public/audio/CREDITS.md`), streamed with CORS via Cloudflare Edge `/audio/*` (`publicDir: false` keeps standalone `release/ShellshockGP.html` ~964 KB!). Real looping `engine.mp3` & `skid.mp3` with automatic Web Audio synth fallback if offline.
 * **Canonical Web Build:** `npm.cmd run build` → `dist/` (GitHub Pages deploy target)
 * **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`, connects cross-origin to Cloudflare Edge multiplayer)
 * **Cloudflare Deploy:** `npm.cmd run deploy:cf` (`npx wrangler deploy`, configured via `wrangler.jsonc` & `worker/index.js`)
@@ -31,11 +32,18 @@
   * Fixed forward-pointing boost pad chevrons, glider ramps, and left/right turn chevron boards (plus `buildRibbon()` `+up` winding).
   * Added animated biome scenery (spinning windmills, rising bubbles, floating wisps), obsidian lava castle battlements + braziers, gothic haunted mansion, coral reefs, snow chalets, and packed cheering grandstands with roof columns.
 * **Combat Powerups & Predator Missile (`src/data/items.ts`, `src/game/ItemSystem.ts`, `src/game/RaceEngine.ts`, `src/ui/HUD.ts`):**
-  * **11 working items:** Nitro Overdrive, Triple Nitro, Dumb-Fire Rocket, Homing Missile, Proximity Mine, Orbital Strike Missile, **Predator Missile**, Juggernaut Overdrive, EMP Storm, Oil Slick Blind, Frag Grenade.
+  * **14 working items (`v2.2.0`):** Nitro Overdrive, Triple Nitro, Dumb-Fire Rocket, Homing Missile, Proximity Mine, Orbital Strike Missile, **Predator Missile**, Juggernaut Overdrive (Starman 8s, +25%), EMP Storm, Oil Slick Blind, Frag Grenade, **Bullet Bill** (7s spline autopilot at 1.8× speed + rocket mesh + rival knockback), **Triple Rockets** (orbiting 3-item shield), and **Triple Mines** (orbiting 3-item shield).
+  * **Rear-Guard Shield Block & Dropped Coins:** Hold Item button (`E`) to trail shieldable items behind your kart and block incoming shells/missiles; release to fire/drop. Taking hits pops up to 3 physical bouncing coins onto the track (collecting grants micro-acceleration burst).
   * Controllable overhead **Predator Missile**: player's car switches to autopilot while steering guides the missile from an aerial green thermal drone camera with red diamond target lock boxes, altitude readout, and `SPACE`/`W` afterburner dive (`?triggerPredator=1` & `F1` Dev Sandbox button).
+* **Arcade Polish & 2P Split-Screen (`v2.2.0`):**
+  * **2-Player Local Split-Screen (`SPLIT`):** Horizontal top/bottom viewports, neon gradient center divider, dual P1 (`WASD`/`Space`/`E`/`C`/Gamepad 0) & P2 (`Arrows`/`RShift`/`Enter`/`.`/Gamepad 1) inputs and HUDs.
+  * **Anti-Gravity Zones & Spin Boost:** Tilted cyan hover-wheels + bumping rivals in Anti-Gravity triggers `SPIN BOOST!`.
+  * **Glider Pitch Control:** Brake floats higher/slower, throttle dives faster.
+  * **Game Feel & HUD:** 720° airborne hit spin-out, 80ms Hit-Stop freeze frame, off-road particle kick-up, **Rescue Quad-Drone** mesh during respawn, dynamic FOV `60→82°`, **Live Rear-View Mirror** (`M` toggle), and rank-change HUD pulse animation.
 * **Preserved Starter Pack & Mode Systems:**
   * **TURBO STRIKE** Rocket League-style Soccar Arena (`1v1`, `2v2`, `3v3`, `Free Play`)
-  * **Cloudflare Workers + Durable Objects Online Multiplayer (`worker/index.js`, `wrangler.jsonc`, `src/net/MultiplayerManager.ts`):** Replaced `peerjs` with hibernatable SQLite DO WebSockets (`RoomDirectoryDO` + `RaceRoomDO`), Public Room Browser (`GET /api/rooms`), `?join=CODE` invite links, shared host-synced AI racers (`states` batch), Predator Blast & finish replication, and automatic host migration (10/10 live E2E tests passed).
+  * **Cloudflare Workers + Durable Objects Online Multiplayer (`worker/index.js`, `wrangler.jsonc`, `src/net/MultiplayerManager.ts`):** Hibernatable SQLite DO WebSockets (`RoomDirectoryDO` + `RaceRoomDO`), Public Room Browser (`GET /api/rooms`), `?join=CODE` invite links, shared host-synced AI racers (`states` batch), Predator Blast & finish replication, and automatic host migration.
+  * **Custom Racer & Server Naming (`v2.2.0`):** Inline Racer Name editing (Main Menu, Online Pre-Lobby, Active Lobby), custom Server Name, Server Description, Max Players (`2–8`), and live host/guest sync persisted via idempotent SQLite `ALTER TABLE` migrations (`room_name`, `description`).
   * Local leaderboards, Staff Ghosts & Time Trial ghost replays (`src/storage/LeaderboardStore.ts`)
   * Fixed `60Hz` physics, suspension spring-damper, drift slip angle, input buffering, haptics, hybrid BT/Utility AI
   * `F1` Dev Sandbox (with `🛰 Predator` button), `F8` Bug-Snap + 5s Flight Recorder, `F9` / `` ` `` Log Drawer, `?autostart=1` playtest flags
@@ -51,6 +59,8 @@
 * `src/ui/DebugSandbox.ts` — `F1` interactive race debug sandbox (includes Predator trigger)
 * `src/ui/AppController.ts` — Screen router, Cup tracking, URL autostart parser (`triggerPredator`), race & arena lifecycle
 * `src/ui/MenusUI.ts`, `src/ui/GarageUI.ts`, `src/ui/HUD.ts`, `src/ui/ArenaHUD.ts`, `src/ui/TrackPreview.ts`
+* `AGENTS.md` — Architecture rulebook (EventBus, single-source stats, coordinate basis, DO invariants, canonical commands)
+* `src/game/EventBus.ts` — Typed decoupled cross-system event bus
 * `src/game/TrackSpline.ts`, `src/game/KartPhysics.ts`, `src/game/InputManager.ts`, `src/game/AIController.ts`, `src/game/ItemSystem.ts`, `src/game/RaceEngine.ts`, `src/game/ArenaEngine.ts`
 * `src/rendering/WebGLUtils.ts`, `src/rendering/MaterialLibrary.ts`, `src/rendering/KartBuilder.ts`, `src/rendering/TrackBuilder.ts`, `src/rendering/ArenaBuilder.ts`, `src/rendering/ParticleSystem.ts`, `src/rendering/ShowroomScene.ts`
 * `src/audio/AudioEngine.ts`, `src/net/MultiplayerManager.ts`, `src/storage/SettingsStore.ts`, `src/storage/LeaderboardStore.ts`
@@ -59,13 +69,13 @@
 ---
 
 ## 4. VERIFICATION STATUS
-* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, ~933 KB classic IIFE `release/ShellshockGP.html`, 45 assets on Cloudflare).
-* **Authoritative Online Standings (`v2.1.0`):** `RaceRoomDO` assigns monotonic server finish times, rejects spoofed AI/human finishes, persists `racer_progress` in SQLite across WebSocket hibernation, runs a 12s grace alarm, and emits byte-for-byte identical canonical `race_results` to all players.
-* **Live Playtest Status:** **PASS** across headless Chrome visual playtests (`0` JS errors across every view):
-  * `Main Menu` — unobstructed sculpted Apex GT Supercar + chibi Julius Caesar, bright clearcoat lighting, Roman hair & laurel wreath, `Turbo Strike` button.
-  * All 8 tracks (`Sunburst Circuit`, `Moo Meadow Farm`, `Abyssal Reef`, `Alpine Frost Peak`, `Phantom Manor`, `Neon Skyline`, `Magma Citadel`, `Starlight Rainbow`) — unique PBR surfaces, themed landmarks, tiered cheering grandstands, clear sightlines.
-  * `Predator Missile` live drone cam (`?triggerPredator=1`) — unobstructed thermal HUD, altitude readout, `AUTOPILOT ACTIVE`, red diamond rival lock boxes.
-  * `Turbo Strike 2v2` (`?autostart=1&mode=ARENA&teamSize=2&bot=1&skipCountdown=1`) — sculpted cars inside the striped turf hex-glass arena with AI boost flames & scoreboard.
+* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, ~964 KB classic IIFE `release/ShellshockGP.html`, 45 assets on Cloudflare).
+* **Authoritative Online Standings & Custom Server Naming (`v2.2.0`):** `RaceRoomDO` assigns monotonic server finish times, rejects spoofed AI/human finishes, persists `racer_progress` in SQLite across WebSocket hibernation, runs a 12s grace alarm, and emits byte-for-byte identical canonical `race_results` to all players. Live E2E test verified `/api/health` (`2.2.0`), custom `roomName`/`description`/`maxPlayers`, live host & guest updates synced to `/api/rooms`, and `0` leaked rooms on simultaneous disconnect.
+* **Live Playtest Status:** **PASS** across headless Chrome visual playtests (`0` JS/WebGL/CORS errors across every view):
+  * `Main Menu` — inline Racer Name input pill, `2P Split` button, sculpted Apex GT Supercar + chibi Julius Caesar.
+  * `Online Pre-Lobby` (live Cloudflare & standalone `file://`) — Racer Name bar, Server Name, Server Description, Track/CC/Max Players (2–8), Join by Code, Public Servers browser.
+  * `2P Split-Screen` (`?autostart=1&mode=SPLIT&track=sunburst&cc=150&bot=1&skipCountdown=1`) — dual top/bottom cameras with shared shadow map, neon divider, `SPIN BOOST!`, bouncing dropped coins, clean P1 & P2 HUDs.
+  * `Neon Skyline Anti-Gravity` (`?autostart=1&track=neon&cc=150&bot=1&skipCountdown=1`) — tilted cyan hover-wheels, HDR bloom, slipstream, HUD.
 
 ---
 
