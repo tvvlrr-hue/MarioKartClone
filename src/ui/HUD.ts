@@ -137,10 +137,43 @@ export class HUD {
       this.bannerEl.style.display = 'block';
       this.bannerEl.textContent = h.bannerText;
       this.bannerEl.style.color = h.bannerColor;
+      if (h.bannerCompact) {
+        this.bannerEl.style.top = '10%';
+        this.bannerEl.style.fontSize = '22px';
+        this.bannerEl.style.padding = '8px 20px';
+        this.bannerEl.style.borderRadius = '999px';
+        this.bannerEl.style.background = 'rgba(8, 13, 30, 0.8)';
+        this.bannerEl.style.border = `2px solid ${h.bannerColor}`;
+        this.bannerEl.style.textShadow = '0 2px 6px rgba(0, 0, 0, 0.75)';
+        this.bannerEl.style.maxWidth = '90vw';
+        this.bannerEl.style.whiteSpace = 'normal';
+        this.bannerEl.style.textAlign = 'center';
+      } else {
+        this.bannerEl.style.top = '';
+        this.bannerEl.style.fontSize = '';
+        this.bannerEl.style.padding = '';
+        this.bannerEl.style.borderRadius = '';
+        this.bannerEl.style.background = '';
+        this.bannerEl.style.border = '';
+        this.bannerEl.style.textShadow = '';
+        this.bannerEl.style.maxWidth = '';
+        this.bannerEl.style.whiteSpace = '';
+        this.bannerEl.style.textAlign = '';
+      }
     } else if (local.wrongWay) {
       this.bannerEl.style.display = 'block';
       this.bannerEl.textContent = '↩ WRONG WAY!';
       this.bannerEl.style.color = '#ff4438';
+      this.bannerEl.style.top = '';
+      this.bannerEl.style.fontSize = '';
+      this.bannerEl.style.padding = '';
+      this.bannerEl.style.borderRadius = '';
+      this.bannerEl.style.background = '';
+      this.bannerEl.style.border = '';
+      this.bannerEl.style.textShadow = '';
+      this.bannerEl.style.maxWidth = '';
+      this.bannerEl.style.whiteSpace = '';
+      this.bannerEl.style.textAlign = '';
     } else {
       this.bannerEl.style.display = 'none';
     }

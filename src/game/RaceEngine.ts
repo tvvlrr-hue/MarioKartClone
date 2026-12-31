@@ -50,7 +50,7 @@ export interface RaceConfig {
   onSendNetState?: (state: NetRacerState) => void;
   onSendNetStates?: (states: NetRacerState[]) => void;
   onSendNetItem?: (action: ItemNetworkAction) => void;
-  onSendNetFinish?: (timeMs: number, bestLapMs: number) => void;
+  onSendNetFinish?: (id: string, timeMs: number, bestLapMs: number) => void;
   onFatalError?: (message: string) => void;
   botMode?: boolean;
   skipCountdown?: boolean;
@@ -64,6 +64,22 @@ export interface NetRacerState {
   speed: number; steer: number; driftTier: number;
   gliding: boolean; star: boolean; shrunk: boolean; spinout: boolean;
   lap: number; s: number; coins: number;
+  finished?: boolean;
+  finishTimeMs?: number;
+  bestLapMs?: number;
+  totalProgress?: number;
+}
+
+export interface CanonicalFinishRow {
+  id: string;
+  name: string;
+  loadout: Loadout;
+  rank: number;
+  timeMs: number;
+  bestLapMs: number;
+  isRemote?: boolean;
+  isAI?: boolean;
+  dnf?: boolean;
 }
 
 export interface RacerFinishRow {
@@ -77,6 +93,7 @@ export interface RacerFinishRow {
   isRemote: boolean;
   isAI: boolean;
   lapTimesMs: number[];
+  dnf?: boolean;
 }
 
 export interface RaceResultSummary {
@@ -110,6 +127,7 @@ export interface HUDState {
   countdownLabel: string;
   bannerText: string;
   bannerColor: string;
+  bannerCompact?: boolean;
   speedKmh: number;
   boosting: boolean;
   incomingShell: boolean;
@@ -158,10 +176,15 @@ export class RaceEngine {
   private bannerText = '';
   private bannerColor = '#facc15';
   private bannerTimer = 0;
+  private bannerCompact = false;
   private lightningFlash = 0;
   private finishHoldTimer = 0;
+  private finishWaitElapsed = 0;
+  private finishCountdownEndsAt: number | null = null;
+  private canonicalResultsReceived = false;
   private resultsEmitted = false;
   private lastNetSendMs = 0;
+  private remoteNetMeta = new Map<string, { finished?: boolean; finishTimeMs?: number; bestLapMs?: number; totalProgress?: number }>();
 
   // Fixed-timestep accumulator (60Hz physics — zero variable-dt tunneling!)
   private static readonly FIXED_DT = 1 / 60;
@@ -442,6 +465,12 @@ export class RaceEngine {
     const r = this.racers.find((x) => x.id === st.id);
     if (!r || r.isLocal) return;
     r.netTarget = { ...st, receivedAt: performance.now() };
+    this.remoteNetMeta.set(st.id, {
+      finished: st.finished,
+      finishTimeMs: st.finishTimeMs,
+      bestLapMs: st.bestLapMs,
+      totalProgress: st.totalProgress,
+    });
   }
 
   public applyRemoteStates(list: NetRacerState[]): void {
@@ -451,12 +480,98 @@ export class RaceEngine {
 
   public applyRemoteFinish(id: string, timeMs: number, bestLapMs: number): void {
     const r = this.racers.find((x) => x.id === id);
-    if (!r || r.isLocal) return;
+    if (!r) return;
     r.finished = true;
     r.lap = this.spline.track.laps;
     r.finishTimeMs = Math.max(1000, timeMs);
     r.bestLapMs = Math.max(0, bestLapMs);
     r.totalProgress = 100 - r.finishTimeMs * 1e-6;
+    if (!r.isLocal) {
+      this.remoteNetMeta.set(id, {
+        finished: true,
+        finishTimeMs: r.finishTimeMs,
+        bestLapMs: r.bestLapMs,
+        totalProgress: r.totalProgress,
+      });
+    } else {
+      logger.info('NET', `Authoritative finish time synced for local: ${r.finishTimeMs}ms`);
+    }
+  }
+
+  public setFinishCountdown(endsAtMs: number): void {
+    if (!Number.isFinite(endsAtMs) || this.resultsEmitted) return;
+    this.finishCountdownEndsAt = endsAtMs;
+    logger.info('NET', `Finish countdown active: ends in ${Math.max(0, Math.round((endsAtMs - Date.now()) / 1000))}s`);
+  }
+
+  public applyCanonicalResults(rows: CanonicalFinishRow[]): void {
+    if (this.canonicalResultsReceived || this.resultsEmitted) return;
+    if (!Array.isArray(rows) || rows.length === 0) return;
+    this.canonicalResultsReceived = true;
+    this.resultsEmitted = true;
+    this.finishCountdownEndsAt = null;
+    this.bannerCompact = false;
+
+    const byId = new Map(this.racers.map((r) => [r.id, r]));
+    const finishRows: RacerFinishRow[] = [...rows]
+      .sort((a, b) => a.rank - b.rank)
+      .map((row) => {
+        const racer = byId.get(row.id);
+        const isLocal = racer ? racer.isLocal : false;
+        const isAI = row.isAI ?? racer?.isAI ?? false;
+        const isRemote = row.isRemote ?? (racer ? racer.isRemote : !isLocal);
+        if (racer) {
+          racer.rank = row.rank;
+          racer.finished = !row.dnf;
+          racer.finishTimeMs = Math.round(row.timeMs);
+          racer.bestLapMs = Math.round(row.bestLapMs);
+          if (!row.dnf) {
+            racer.totalProgress = 100 - racer.finishTimeMs * 1e-6;
+          }
+        }
+        return {
+          id: row.id,
+          name: row.name,
+          loadout: row.loadout,
+          rank: row.rank,
+          timeMs: Math.round(row.timeMs),
+          bestLapMs: Math.round(row.bestLapMs),
+          isLocal,
+          isRemote,
+          isAI,
+          lapTimesMs: racer?.lapTimesMs ?? [],
+          dnf: Boolean(row.dnf),
+        };
+      });
+
+    const localRow = finishRows.find((r) => r.isLocal);
+    const localTime = localRow?.timeMs ?? Math.max(1000, Math.round(this.raceTimeMs));
+    const localBestLap = localRow?.bestLapMs || Math.round(localTime / this.spline.track.laps);
+
+    let isNewBest = false;
+    let leaderboardRank = localRow?.rank ?? 1;
+    if (localRow && !localRow.dnf) {
+      const lbRes = this.leaderboards.submitResult({
+        trackId: this.config.trackId,
+        playerName: this.config.localName,
+        timeMs: localTime,
+        bestLapMs: localBestLap,
+        loadout: this.config.localLoadout,
+        cc: this.config.cc,
+        mode: this.config.mode,
+      });
+      isNewBest = lbRes.isNewBest;
+      leaderboardRank = lbRes.rank;
+    }
+
+    this.config.onFinishRace({
+      trackId: this.config.trackId,
+      cc: this.config.cc,
+      mode: this.config.mode,
+      rows: finishRows,
+      isNewBest,
+      leaderboardRank,
+    });
   }
 
   public handleRemotePlayerLeft(id: string, newHostId?: string): void {
@@ -612,7 +727,10 @@ export class RaceEngine {
 
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) this.bannerText = '';
+      if (this.bannerTimer <= 0) {
+        this.bannerText = '';
+        this.bannerCompact = false;
+      }
     }
     if (this.lightningFlash > 0) this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.8);
 
@@ -642,7 +760,24 @@ export class RaceEngine {
           r.lap = nt.lap;
           r.s = nt.s;
           r.coins = nt.coins;
-          r.totalProgress = r.finished ? 100 - r.finishTimeMs * 1e-6 : r.lap + r.s;
+          const meta = this.remoteNetMeta.get(r.id);
+          if (meta?.finished) {
+            r.finished = true;
+            r.lap = Math.max(r.lap, this.spline.track.laps);
+            if (typeof meta.finishTimeMs === 'number' && Number.isFinite(meta.finishTimeMs)) {
+              r.finishTimeMs = Math.max(1000, meta.finishTimeMs);
+            }
+            if (typeof meta.bestLapMs === 'number' && Number.isFinite(meta.bestLapMs)) {
+              r.bestLapMs = Math.max(0, meta.bestLapMs);
+            }
+          }
+          if (r.finished) {
+            r.totalProgress = 100 - r.finishTimeMs * 1e-6;
+          } else if (typeof meta?.totalProgress === 'number' && Number.isFinite(meta.totalProgress)) {
+            r.totalProgress = meta.totalProgress;
+          } else {
+            r.totalProgress = r.lap + r.s;
+          }
         }
         continue;
       }
@@ -712,10 +847,11 @@ export class RaceEngine {
             this.audio.playFinish(rx.rank);
             this.audio.setMusicOverride('victory');
             this.finishHoldTimer = 2.6;
-            if (this.config.mode === 'ONLINE') {
-              const bestLap = Math.round(rx.bestLapMs || rx.finishTimeMs / this.spline.track.laps);
-              this.config.onSendNetFinish?.(Math.round(rx.finishTimeMs), bestLap);
-            }
+            this.finishWaitElapsed = 0;
+          }
+          if (this.config.mode === 'ONLINE' && (rx.isLocal || (this.config.isNetHost && rx.isAI))) {
+            const bestLap = Math.round(rx.bestLapMs || rx.finishTimeMs / this.spline.track.laps);
+            this.config.onSendNetFinish?.(rx.id, Math.round(rx.finishTimeMs), bestLap);
           }
         },
         onSpark: (rx, color) => {
@@ -925,6 +1061,10 @@ export class RaceEngine {
           lap: rx.lap,
           s: rx.s,
           coins: rx.coins,
+          finished: rx.finished,
+          finishTimeMs: rx.finished ? Math.round(rx.finishTimeMs) : undefined,
+          bestLapMs: rx.bestLapMs > 0 ? Math.round(rx.bestLapMs) : undefined,
+          totalProgress: rx.totalProgress,
         });
         if (this.config.onSendNetStates) {
           const list = this.config.isNetHost
@@ -938,11 +1078,46 @@ export class RaceEngine {
     }
 
     // After local finishes, hold briefly with victory orbit cam then show results
+    // In ONLINE mode, wait for server's canonical race_results (with 20s disconnect safety fallback)
     if (local.finished && !this.resultsEmitted) {
-      this.finishHoldTimer -= dt;
-      if (this.finishHoldTimer <= 0) {
-        this.emitResults();
+      if (this.config.mode === 'ONLINE') {
+        this.finishWaitElapsed += dt;
+        if (this.finishHoldTimer > 0) {
+          this.finishHoldTimer -= dt;
+        } else if (this.finishCountdownEndsAt !== null) {
+          const secsLeft = Math.max(0, Math.ceil((this.finishCountdownEndsAt - Date.now()) / 1000));
+          this.bannerText = `FINISHED #${local.rank} — Finishing in ${secsLeft}s...`;
+          this.bannerColor = '#facc15';
+          this.bannerCompact = true;
+          this.bannerTimer = 0.5;
+        } else {
+          this.bannerText = `FINISHED #${local.rank} — Waiting for racers...`;
+          this.bannerColor = '#38bdf8';
+          this.bannerCompact = true;
+          this.bannerTimer = 0.5;
+        }
+        if (this.finishWaitElapsed >= 20) {
+          logger.warn('NET', 'Timed out waiting for canonical race_results after 20s — emitting fallback results');
+          this.emitResults();
+        }
+      } else {
+        this.finishHoldTimer -= dt;
+        if (this.finishHoldTimer <= 0) {
+          this.emitResults();
+        }
       }
+    } else if (
+      !local.finished &&
+      !this.resultsEmitted &&
+      this.config.mode === 'ONLINE' &&
+      this.finishCountdownEndsAt !== null &&
+      (this.bannerTimer <= 0 || this.bannerCompact)
+    ) {
+      const secsLeft = Math.max(0, Math.ceil((this.finishCountdownEndsAt - Date.now()) / 1000));
+      this.bannerText = `Finishing in ${secsLeft}s...`;
+      this.bannerColor = '#facc15';
+      this.bannerCompact = true;
+      this.bannerTimer = 0.25;
     }
   }
 
@@ -1213,6 +1388,7 @@ export class RaceEngine {
   private showBanner(text: string, color: string, duration: number): void {
     this.bannerText = text;
     this.bannerColor = color;
+    this.bannerCompact = false;
     this.bannerTimer = duration;
   }
 
@@ -1313,6 +1489,7 @@ export class RaceEngine {
       countdownLabel,
       bannerText: this.bannerText,
       bannerColor: this.bannerColor,
+      bannerCompact: this.bannerCompact,
       speedKmh: Math.round(Math.abs(local.speed) * 3.15),
       boosting: local.boostTimer > 0 || local.starTimer > 0,
       incomingShell: this.itemSystem.isShellIncomingFor(local),

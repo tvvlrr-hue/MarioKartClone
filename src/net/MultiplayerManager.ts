@@ -1,6 +1,7 @@
 import { CCClass } from '../data/tracks';
 import { Loadout } from '../data/roster';
-import { NetRacerState } from '../game/RaceEngine';
+import { CanonicalFinishRow, NetRacerState } from '../game/RaceEngine';
+export type { CanonicalFinishRow };
 import { ItemNetworkAction } from '../game/ItemSystem';
 
 export interface LobbyPlayer {
@@ -46,6 +47,8 @@ type ServerPacket =
   | { type: 'states'; list: NetRacerState[] }
   | { type: 'item'; data: ItemNetworkAction }
   | { type: 'finish'; id: string; timeMs: number; bestLapMs: number }
+  | { type: 'finish_countdown'; endsAt: number }
+  | { type: 'race_results'; rows: CanonicalFinishRow[] }
   | { type: 'player_left'; id: string; newHostId?: string }
   | { type: 'rematch'; state?: LobbyState }
   | { type: 'error'; message: string };
@@ -58,6 +61,8 @@ export interface MultiplayerCallbacks {
   onRemoteStates?: (list: NetRacerState[]) => void;
   onRemoteItem?: (data: ItemNetworkAction) => void;
   onRemoteFinish?: (id: string, timeMs: number, bestLapMs: number) => void;
+  onFinishCountdown?: (endsAtMs: number) => void;
+  onRaceResults?: (rows: CanonicalFinishRow[]) => void;
   onRemotePlayerLeft?: (id: string, newHostId?: string) => void;
   onHostChanged?: (isHost: boolean) => void;
   onReturnToLobby?: () => void;
@@ -247,6 +252,10 @@ export class MultiplayerManager {
         this.cb.onRemoteItem?.(pkt.data);
       } else if (pkt.type === 'finish') {
         this.cb.onRemoteFinish?.(pkt.id, pkt.timeMs, pkt.bestLapMs);
+      } else if (pkt.type === 'finish_countdown') {
+        this.cb.onFinishCountdown?.(pkt.endsAt);
+      } else if (pkt.type === 'race_results') {
+        this.cb.onRaceResults?.(pkt.rows);
       } else if (pkt.type === 'player_left') {
         this.cb.onRemotePlayerLeft?.(pkt.id, pkt.newHostId);
       } else if (pkt.type === 'rematch') {
@@ -361,9 +370,9 @@ export class MultiplayerManager {
     this.sendRaw({ type: 'item', data });
   }
 
-  public sendFinish(timeMs: number, bestLapMs: number): void {
-    if (!this.localId) return;
-    this.sendRaw({ type: 'finish', id: this.localId, timeMs, bestLapMs });
+  public sendFinish(id: string, timeMs: number, bestLapMs: number): void {
+    if (!id) return;
+    this.sendRaw({ type: 'finish', id, timeMs, bestLapMs });
   }
 
   public returnToLobby(): void {

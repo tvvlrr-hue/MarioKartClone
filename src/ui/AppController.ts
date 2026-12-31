@@ -129,6 +129,8 @@ export class AppController {
       onRemoteStates: (list) => this.raceEngine?.applyRemoteStates(list),
       onRemoteItem: (a) => this.raceEngine?.applyRemoteItemAction(a),
       onRemoteFinish: (id, timeMs, bestLapMs) => this.raceEngine?.applyRemoteFinish(id, timeMs, bestLapMs),
+      onFinishCountdown: (endsAt) => this.raceEngine?.setFinishCountdown(endsAt),
+      onRaceResults: (rows) => this.raceEngine?.applyCanonicalResults(rows),
       onRemotePlayerLeft: (id, newHostId) => this.raceEngine?.handleRemotePlayerLeft(id, newHostId),
       onHostChanged: () => {
         if (this.screen === 'online') this.renderScreen();
@@ -639,7 +641,7 @@ export class AppController {
         onSendNetState: mode === 'ONLINE' ? (st) => this.mp.sendRaceState(st) : undefined,
         onSendNetStates: mode === 'ONLINE' ? (list) => this.mp.sendRaceStates(list) : undefined,
         onSendNetItem: mode === 'ONLINE' ? (act) => this.mp.sendItemAction(act) : undefined,
-        onSendNetFinish: mode === 'ONLINE' ? (t, b) => this.mp.sendFinish(t, b) : undefined,
+        onSendNetFinish: mode === 'ONLINE' ? (id, t, b) => this.mp.sendFinish(id, t, b) : undefined,
         onFatalError: (msg) => this.showRaceError(msg),
         onFinishRace: (summary) => {
           this.lastResults = summary;

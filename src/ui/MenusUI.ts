@@ -606,13 +606,17 @@ export function buildResultsEl(opts: {
               const ch = getCharacter(r.loadout.characterId);
               const kt = getKart(r.loadout.kartId);
               const medal = r.rank === 1 ? '🥇' : r.rank === 2 ? '🥈' : r.rank === 3 ? '🥉' : '';
+              const dnfBadge = r.dnf
+                ? `<span class="badge badge-hard" style="margin-left:8px;vertical-align:middle">DNF</span>`
+                : '';
+              const bestLapLabel = r.dnf && r.bestLapMs === 0 ? '—' : formatTime(r.bestLapMs);
               return `
                 <tr class="${r.isLocal ? 'is-player' : ''}">
                   <td><strong>${medal} #${r.rank}</strong></td>
                   <td>${r.name}</td>
                   <td style="color:var(--text-muted)">${ch.name} / ${kt.name}</td>
-                  <td style="font-family:monospace;color:var(--accent-gold)">${formatTime(r.timeMs)}</td>
-                  <td style="font-family:monospace">${formatTime(r.bestLapMs)}</td>
+                  <td style="font-family:monospace;color:var(--accent-gold)">${formatTime(r.timeMs)}${dnfBadge}</td>
+                  <td style="font-family:monospace">${bestLapLabel}</td>
                 </tr>
               `;
             })

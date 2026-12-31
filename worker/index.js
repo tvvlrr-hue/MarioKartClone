@@ -86,6 +86,11 @@ function emptyRoomState(roomCode = "") {
     inRace: false,
     players: [],
     aiRacers: [],
+    raceStartedAt: null,
+    raceFinishes: {},
+    finishSeq: 0,
+    resultsPublished: false,
+    finishCountdownEndsAt: null,
   };
 }
 
@@ -184,6 +189,7 @@ export class RaceRoomDO extends DurableObject {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("PING", "PONG"));
     this._lastDirSyncAt = 0;
+    this._progressMap = new Map();
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS room_meta (
@@ -191,6 +197,33 @@ export class RaceRoomDO extends DurableObject {
           state_json TEXT NOT NULL
         )
       `);
+    });
+  }
+
+  _resetRaceTracking(state) {
+    state.raceStartedAt = null;
+    state.raceFinishes = {};
+    state.finishSeq = 0;
+    state.resultsPublished = false;
+    state.finishCountdownEndsAt = null;
+    this._progressMap = new Map();
+  }
+
+  _recordProgress(entry) {
+    if (!entry || typeof entry !== "object" || typeof entry.id !== "string") return;
+    if (!this._progressMap) this._progressMap = new Map();
+    const hasLap = Number.isFinite(entry.lap);
+    const hasS = Number.isFinite(entry.s);
+    const totalProgress = Number.isFinite(entry.totalProgress)
+      ? Number(entry.totalProgress)
+      : hasLap && hasS
+        ? Number(entry.lap) + Number(entry.s)
+        : NaN;
+    if (!Number.isFinite(totalProgress)) return;
+    this._progressMap.set(entry.id, {
+      totalProgress,
+      lap: hasLap ? Number(entry.lap) : 0,
+      s: hasS ? Number(entry.s) : 0,
     });
   }
 
@@ -206,6 +239,13 @@ export class RaceRoomDO extends DurableObject {
             ...parsed,
             players: Array.isArray(parsed.players) ? parsed.players : [],
             aiRacers: Array.isArray(parsed.aiRacers) ? parsed.aiRacers : [],
+            raceStartedAt: Number.isFinite(parsed.raceStartedAt) ? Number(parsed.raceStartedAt) : null,
+            raceFinishes: parsed.raceFinishes && typeof parsed.raceFinishes === "object" && !Array.isArray(parsed.raceFinishes)
+              ? parsed.raceFinishes
+              : {},
+            finishSeq: Number.isFinite(parsed.finishSeq) ? Number(parsed.finishSeq) : 0,
+            resultsPublished: Boolean(parsed.resultsPublished),
+            finishCountdownEndsAt: Number.isFinite(parsed.finishCountdownEndsAt) ? Number(parsed.finishCountdownEndsAt) : null,
           };
         }
       } catch {
@@ -234,9 +274,10 @@ export class RaceRoomDO extends DurableObject {
     state.players = state.players.filter((p) => activeIds.has(p.id));
     let changed = state.players.length !== before;
     if (state.players.length === 0) {
-      if (state.inRace || state.aiRacers.length > 0) {
+      if (state.inRace || state.aiRacers.length > 0 || state.resultsPublished || state.finishCountdownEndsAt !== null) {
         state.inRace = false;
         state.aiRacers = [];
+        this._resetRaceTracking(state);
         changed = true;
       }
     } else if (!state.players.some((p) => p.isHost)) {
@@ -328,7 +369,14 @@ export class RaceRoomDO extends DurableObject {
     if (!playerId) return;
 
     // Fast path for high-frequency race telemetry & item relays
-    if (msg.type === "state" || msg.type === "states" || msg.type === "item" || msg.type === "finish") {
+    if (msg.type === "state" || msg.type === "states" || msg.type === "item") {
+      if (msg.type === "state") {
+        this._recordProgress(msg.data);
+      } else if (msg.type === "states" && Array.isArray(msg.list)) {
+        for (const item of msg.list) {
+          this._recordProgress(item);
+        }
+      }
       this._broadcast(text, ws);
       const now = Date.now();
       if (now - this._lastDirSyncAt > HEARTBEAT_REFRESH_MS) {
@@ -373,6 +421,8 @@ export class RaceRoomDO extends DurableObject {
           state.isPublic = msg.isPublic !== false;
           state.inRace = false;
           state.aiRacers = [];
+          this._resetRaceTracking(state);
+          await this.ctx.storage.deleteAlarm();
         }
 
         state.players.push({
@@ -417,11 +467,62 @@ export class RaceRoomDO extends DurableObject {
 
     if (msg.type === "start") {
       if (!sender.isHost) return;
+      const startedAt = Date.now();
       state.inRace = true;
       state.aiRacers = sanitizeAIRacers(msg.aiRacers);
+      state.raceStartedAt = startedAt;
+      state.raceFinishes = {};
+      state.finishSeq = 0;
+      state.resultsPublished = false;
+      state.finishCountdownEndsAt = null;
+      this._progressMap = new Map();
+      await this.ctx.storage.deleteAlarm();
       this._saveState(state);
       await this._syncDirectory(state);
-      this._broadcast({ type: "start", state, startedAt: Date.now() });
+      this._broadcast({ type: "start", state, startedAt });
+      return;
+    }
+
+    if (msg.type === "finish") {
+      if (!state.inRace || state.resultsPublished) return;
+      const id = cleanText(msg.id, 32);
+      if (!id) return;
+      const isHuman = state.players.some((p) => p.id === id);
+      const isAI = state.aiRacers.some((a) => a.id === id);
+      if (!isHuman && !isAI) return;
+      if (isHuman && id !== playerId) return;
+      if (isAI && !sender.isHost) return;
+      if (state.raceFinishes[id]) return;
+
+      const serverTimeMs = state.raceStartedAt
+        ? Math.max(1000, Date.now() - (state.raceStartedAt + 3600))
+        : Math.max(1000, Math.round(Number(msg.timeMs) || 1000));
+      const bestLapMs = Math.max(0, Math.round(Number(msg.bestLapMs) || 0));
+
+      state.finishSeq = (Number(state.finishSeq) || 0) + 1;
+      state.raceFinishes[id] = {
+        id,
+        timeMs: serverTimeMs,
+        bestLapMs,
+        seq: state.finishSeq,
+      };
+      this._saveState(state);
+      this._broadcast({ type: "finish", id, timeMs: serverTimeMs, bestLapMs }, null);
+
+      const allHumansFinished =
+        state.players.length > 0 &&
+        state.players.every((p) => Boolean(state.raceFinishes[p.id]));
+
+      if (allHumansFinished) {
+        await this.ctx.storage.deleteAlarm();
+        await this._finalizeRaceResults(state);
+      } else if (isHuman && !state.finishCountdownEndsAt) {
+        const endsAt = Date.now() + 12_000;
+        state.finishCountdownEndsAt = endsAt;
+        this._saveState(state);
+        await this.ctx.storage.setAlarm(endsAt);
+        this._broadcast({ type: "finish_countdown", endsAt }, null);
+      }
       return;
     }
 
@@ -429,10 +530,97 @@ export class RaceRoomDO extends DurableObject {
       if (!sender.isHost) return;
       state.inRace = false;
       state.aiRacers = [];
+      this._resetRaceTracking(state);
+      await this.ctx.storage.deleteAlarm();
       this._saveState(state);
       await this._syncDirectory(state);
       this._broadcast({ type: "rematch", state });
     }
+  }
+
+  async alarm() {
+    const state = this._loadState();
+    this._reconcilePlayers(state);
+    if (state.inRace && !state.resultsPublished && state.players.length > 0) {
+      await this._finalizeRaceResults(state);
+    }
+  }
+
+  async _finalizeRaceResults(state) {
+    if (state.resultsPublished) return;
+
+    const entrants = [
+      ...state.players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        loadout: p.loadout,
+        isAI: false,
+      })),
+      ...state.aiRacers.map((a) => ({
+        id: a.id,
+        name: a.name,
+        loadout: a.loadout,
+        isAI: true,
+      })),
+    ];
+
+    const finishes = state.raceFinishes || {};
+    const finished = [];
+    const unfinished = [];
+
+    for (const entrant of entrants) {
+      const f = finishes[entrant.id];
+      if (f) {
+        finished.push({ ...entrant, finish: f });
+      } else {
+        unfinished.push(entrant);
+      }
+    }
+
+    finished.sort((a, b) => (a.finish.seq - b.finish.seq) || (a.finish.timeMs - b.finish.timeMs));
+    unfinished.sort((a, b) => {
+      const pa = this._progressMap?.get(a.id)?.totalProgress ?? -1;
+      const pb = this._progressMap?.get(b.id)?.totalProgress ?? -1;
+      if (pb !== pa) return pb - pa;
+      if (a.id < b.id) return -1;
+      if (a.id > b.id) return 1;
+      return 0;
+    });
+
+    const lastFinishMs = finished.length > 0
+      ? Math.max(...finished.map((x) => x.finish.timeMs))
+      : state.raceStartedAt
+        ? Math.max(1000, Date.now() - (state.raceStartedAt + 3600))
+        : 1000;
+
+    const rows = [
+      ...finished.map((x, idx) => ({
+        rank: idx + 1,
+        id: x.id,
+        name: x.name,
+        loadout: x.loadout,
+        timeMs: Math.round(x.finish.timeMs),
+        bestLapMs: Math.max(0, Math.round(x.finish.bestLapMs || 0)),
+        isAI: x.isAI,
+        dnf: false,
+      })),
+      ...unfinished.map((x, idx) => ({
+        rank: finished.length + idx + 1,
+        id: x.id,
+        name: x.name,
+        loadout: x.loadout,
+        timeMs: Math.round(lastFinishMs + 1500 * (idx + 1)),
+        bestLapMs: 0,
+        isAI: x.isAI,
+        dnf: true,
+      })),
+    ];
+
+    state.resultsPublished = true;
+    state.finishCountdownEndsAt = null;
+    this._saveState(state);
+    await this.ctx.storage.deleteAlarm();
+    this._broadcast({ type: "race_results", rows }, null);
   }
 
   _sendErrorAndClose(ws, message, code) {
@@ -462,6 +650,8 @@ export class RaceRoomDO extends DurableObject {
     if (state.players.length === 0) {
       state.inRace = false;
       state.aiRacers = [];
+      this._resetRaceTracking(state);
+      await this.ctx.storage.deleteAlarm();
     } else if (wasHost) {
       state.players.forEach((p, idx) => {
         p.isHost = idx === 0;
@@ -477,6 +667,13 @@ export class RaceRoomDO extends DurableObject {
         this._broadcast({ type: "player_left", id: playerId, newHostId }, ws);
       }
       this._broadcast({ type: "lobby", state }, ws);
+      if (wasInRace && !state.resultsPublished) {
+        const allHumansFinished = state.players.every((p) => Boolean(state.raceFinishes?.[p.id]));
+        if (allHumansFinished) {
+          await this.ctx.storage.deleteAlarm();
+          await this._finalizeRaceResults(state);
+        }
+      }
     }
   }
 
