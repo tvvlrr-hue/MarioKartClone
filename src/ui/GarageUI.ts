@@ -159,7 +159,7 @@ export class GarageUI {
         </div>
       </div>
 
-      <div class="card" style="align-self:start">
+      <div class="card" style="align-self:start;margin-top:48px">
         <div style="font-family:var(--font-display);font-size:18px;margin-bottom:12px;color:var(--accent-cyan)">BUILD STATS</div>
         ${statBar('Top Speed', stats.speed)}
         ${statBar('Acceleration', stats.acceleration)}

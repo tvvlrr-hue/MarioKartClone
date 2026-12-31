@@ -9,8 +9,8 @@
 * **Mode:** Improve Existing Game (In-Place Upgrade — preserving all existing features)
 * **Primary Stack:** TypeScript 5.7 + Three.js r172 + Vite 6 + Cloudflare Workers + SQLite Durable Objects (`RoomDirectoryDO` + `RaceRoomDO`)
 * **Live Hosted URL:** `https://shellshock-gp.project-json.workers.dev` (Workers Static Assets + Edge WebSockets + Public Room Browser)
-* **Rendering Pipeline:** Procedural PBR (`MeshPhysicalMaterial` metallic clearcoat car paint + crisp 3D longitudinal racing stripes, biome road bump/roughness maps, tire treads, fabric micro-bump, lit skyscrapers, scrolling lava, mowed striped turf, hex-glass energy dome, hex-panel soccar ball, tiered cheering grandstands) + real-time `PMREMGenerator` procedural environment reflections (`studio`, `sunburst`, `farm`, `underwater`, `snow`, `haunted`, `neon`, `magma`, `rainbow`, `arena`).
-* **Audio Pipeline:** Zero-asset Web Audio API synthesizer (Menu + all 8 Track themes + Final Lap speed-up + Star + Turbo Strike stadium anthem + Victory + engine + SFX)
+* **Rendering Pipeline (`v2.1.0`):** Selective HDR `UnrealBloomPass` (`src/rendering/PostFX.ts`), bespoke lighting across all 8 tracks, 2048×2048 player-following shadows, sculpted 3D wheel arches/diffusers/exhausts/LED bars/cockpits/Superbike, 360° chibi world leaders, 1024×1024 PBR biome roads, 512×512 terrain textures, 1024×512 PMREM env maps, skies/clouds/truss gantries/waving banners, and additive radial glow particles.
+* **Audio Pipeline (`v2.1.0`):** 16 real studio-produced open-source music tracks (including Final Lap `_fast` variants) + 21 SFX clips from **SuperTuxKart** (`public/audio/music/*.mp3`, `public/audio/sfx/*.mp3`, `public/audio/CREDITS.md`), streamed with CORS via Cloudflare Edge `/audio/*` (`publicDir: false` keeps standalone `release/ShellshockGP.html` ~933 KB!). Real looping `engine.mp3` & `skid.mp3` with automatic Web Audio synth fallback if offline.
 * **Canonical Web Build:** `npm.cmd run build` → `dist/` (GitHub Pages deploy target)
 * **Canonical Standalone Build:** `npm.cmd run build:standalone` → `release/ShellshockGP.html` (Single-file classic IIFE HTML, zero `type="module"` / `crossorigin`, connects cross-origin to Cloudflare Edge multiplayer)
 * **Cloudflare Deploy:** `npm.cmd run deploy:cf` (`npx wrangler deploy`, configured via `wrangler.jsonc` & `worker/index.js`)
@@ -59,7 +59,8 @@
 ---
 
 ## 4. VERIFICATION STATUS
-* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, ~914 KB classic IIFE `release/ShellshockGP.html`).
+* **Build Status:** **PASS** (`npm.cmd run build` & `npm.cmd run build:standalone` — 0 TS errors, ~933 KB classic IIFE `release/ShellshockGP.html`, 45 assets on Cloudflare).
+* **Authoritative Online Standings (`v2.1.0`):** `RaceRoomDO` assigns monotonic server finish times, rejects spoofed AI/human finishes, persists `racer_progress` in SQLite across WebSocket hibernation, runs a 12s grace alarm, and emits byte-for-byte identical canonical `race_results` to all players.
 * **Live Playtest Status:** **PASS** across headless Chrome visual playtests (`0` JS errors across every view):
   * `Main Menu` — unobstructed sculpted Apex GT Supercar + chibi Julius Caesar, bright clearcoat lighting, Roman hair & laurel wreath, `Turbo Strike` button.
   * All 8 tracks (`Sunburst Circuit`, `Moo Meadow Farm`, `Abyssal Reef`, `Alpine Frost Peak`, `Phantom Manor`, `Neon Skyline`, `Magma Citadel`, `Starlight Rainbow`) — unique PBR surfaces, themed landmarks, tiered cheering grandstands, clear sightlines.

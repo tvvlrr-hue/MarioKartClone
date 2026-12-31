@@ -189,12 +189,21 @@ export class RaceRoomDO extends DurableObject {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("PING", "PONG"));
     this._lastDirSyncAt = 0;
+    this._lastProgressFlushAt = 0;
     this._progressMap = new Map();
     ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS room_meta (
           id INTEGER PRIMARY KEY CHECK (id = 1),
           state_json TEXT NOT NULL
+        )
+      `);
+      this.ctx.storage.sql.exec(`
+        CREATE TABLE IF NOT EXISTS racer_progress (
+          id TEXT PRIMARY KEY,
+          total_progress REAL NOT NULL,
+          lap REAL NOT NULL,
+          s REAL NOT NULL
         )
       `);
     });
@@ -207,6 +216,49 @@ export class RaceRoomDO extends DurableObject {
     state.resultsPublished = false;
     state.finishCountdownEndsAt = null;
     this._progressMap = new Map();
+    this._lastProgressFlushAt = 0;
+    try {
+      this.ctx.storage.sql.exec("DELETE FROM racer_progress");
+    } catch {}
+  }
+
+  _flushProgressToSql() {
+    if (!this._progressMap || this._progressMap.size === 0) return;
+    this._lastProgressFlushAt = Date.now();
+    try {
+      for (const [id, p] of this._progressMap) {
+        this.ctx.storage.sql.exec(
+          `INSERT INTO racer_progress (id, total_progress, lap, s) VALUES (?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET total_progress=excluded.total_progress, lap=excluded.lap, s=excluded.s`,
+          id,
+          p.totalProgress,
+          p.lap,
+          p.s
+        );
+      }
+    } catch {}
+  }
+
+  _loadProgressFromSql() {
+    const map = new Map();
+    try {
+      const rows = this.ctx.storage.sql
+        .exec("SELECT id, total_progress, lap, s FROM racer_progress")
+        .toArray();
+      for (const r of rows) {
+        map.set(r.id, {
+          totalProgress: Number(r.total_progress),
+          lap: Number(r.lap),
+          s: Number(r.s),
+        });
+      }
+    } catch {}
+    if (this._progressMap) {
+      for (const [id, p] of this._progressMap) {
+        map.set(id, p);
+      }
+    }
+    return map;
   }
 
   _recordProgress(entry) {
@@ -297,25 +349,34 @@ export class RaceRoomDO extends DurableObject {
     }
   }
 
-  async _syncDirectory(state) {
-    const dir = this.env.ROOM_DIRECTORY.getByName("global-v1");
-    if (!state.roomCode) return;
-    this._lastDirSyncAt = Date.now();
-    try {
-      if (state.players.length === 0 || !state.isPublic) {
-        await dir.removeRoom(state.roomCode);
-      } else {
-        const host = state.players.find((p) => p.isHost) || state.players[0];
-        await dir.upsertRoom({
-          roomCode: state.roomCode,
-          hostName: host?.name || "Host",
-          trackId: state.trackId,
-          cc: state.cc,
-          playerCount: state.players.length,
-          inRace: state.inRace,
-        });
-      }
-    } catch {}
+  async _syncDirectory(stateHint) {
+    const code = stateHint?.roomCode || "";
+    const run = async () => {
+      const state = this._loadState(code);
+      this._reconcilePlayers(state);
+      const dir = this.env.ROOM_DIRECTORY.getByName("global-v1");
+      if (!state.roomCode) return;
+      this._lastDirSyncAt = Date.now();
+      try {
+        if (state.players.length === 0 || !state.isPublic) {
+          await dir.removeRoom(state.roomCode);
+        } else {
+          const host = state.players.find((p) => p.isHost) || state.players[0];
+          await dir.upsertRoom({
+            roomCode: state.roomCode,
+            hostName: host?.name || "Host",
+            trackId: state.trackId,
+            cc: state.cc,
+            playerCount: state.players.length,
+            inRace: state.inRace,
+          });
+        }
+      } catch {}
+    };
+    const prev = this._dirSyncChain || Promise.resolve();
+    const next = prev.then(run, run);
+    this._dirSyncChain = next;
+    return next;
   }
 
   async fetch(request) {
@@ -379,6 +440,9 @@ export class RaceRoomDO extends DurableObject {
       }
       this._broadcast(text, ws);
       const now = Date.now();
+      if (now - this._lastProgressFlushAt > 1000) {
+        this._flushProgressToSql();
+      }
       if (now - this._lastDirSyncAt > HEARTBEAT_REFRESH_MS) {
         const state = this._loadState(roomCode);
         if (state.players.length > 0 && state.isPublic) {
@@ -476,6 +540,10 @@ export class RaceRoomDO extends DurableObject {
       state.resultsPublished = false;
       state.finishCountdownEndsAt = null;
       this._progressMap = new Map();
+      this._lastProgressFlushAt = 0;
+      try {
+        this.ctx.storage.sql.exec("DELETE FROM racer_progress");
+      } catch {}
       await this.ctx.storage.deleteAlarm();
       this._saveState(state);
       await this._syncDirectory(state);
@@ -506,6 +574,7 @@ export class RaceRoomDO extends DurableObject {
         bestLapMs,
         seq: state.finishSeq,
       };
+      this._flushProgressToSql();
       this._saveState(state);
       this._broadcast({ type: "finish", id, timeMs: serverTimeMs, bestLapMs }, null);
 
@@ -577,10 +646,11 @@ export class RaceRoomDO extends DurableObject {
       }
     }
 
+    const progressById = this._loadProgressFromSql();
     finished.sort((a, b) => (a.finish.seq - b.finish.seq) || (a.finish.timeMs - b.finish.timeMs));
     unfinished.sort((a, b) => {
-      const pa = this._progressMap?.get(a.id)?.totalProgress ?? -1;
-      const pb = this._progressMap?.get(b.id)?.totalProgress ?? -1;
+      const pa = progressById.get(a.id)?.totalProgress ?? -1;
+      const pb = progressById.get(b.id)?.totalProgress ?? -1;
       if (pb !== pa) return pb - pa;
       if (a.id < b.id) return -1;
       if (a.id > b.id) return 1;
@@ -695,13 +765,26 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/api/health") {
-      return jsonResp({ ok: true, service: "shellshock-gp", version: "2.0.0" });
+      return jsonResp({ ok: true, service: "shellshock-gp", version: "2.1.0" });
     }
 
     if (request.method === "GET" && url.pathname === "/api/rooms") {
       const dir = env.ROOM_DIRECTORY.getByName("global-v1");
       const rooms = await dir.listRooms();
       return jsonResp({ ok: true, rooms });
+    }
+
+    if (url.pathname.startsWith("/audio/")) {
+      const assetRes = await env.ASSETS.fetch(request);
+      const headers = new Headers(assetRes.headers);
+      headers.set("Access-Control-Allow-Origin", "*");
+      headers.set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+      headers.set("Cache-Control", "public, max-age=86400");
+      return new Response(assetRes.body, {
+        status: assetRes.status,
+        statusText: assetRes.statusText,
+        headers,
+      });
     }
 
     const wsMatch = url.pathname.match(/^\/ws\/room\/([A-Za-z0-9]{4,6})$/);

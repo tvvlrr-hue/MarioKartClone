@@ -12,6 +12,7 @@ import { BuiltKart, buildKartMesh } from '../rendering/KartBuilder';
 import { ParticleSystem } from '../rendering/ParticleSystem';
 import { createSafeWebGLRenderer } from '../rendering/WebGLUtils';
 import { applyProceduralEnvironment } from '../rendering/MaterialLibrary';
+import { PostFXPipeline } from '../rendering/PostFX';
 import { InputManager } from './InputManager';
 import {
   RacerState,
@@ -145,6 +146,9 @@ export class RaceEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
+  private sun: THREE.DirectionalLight;
+  private sunOffset = new THREE.Vector3(75, 115, 55);
+  private postFx: PostFXPipeline | null = null;
   private spline: TrackSpline;
   private builtTrack: BuiltTrack;
   private particles: ParticleSystem;
@@ -260,28 +264,47 @@ export class RaceEngine {
       1400
     );
 
-    // Lighting tailored to theme (bright sunny Mario Kart daylight on Sunburst!)
-    const hemiSky = trackDef.theme === 'sunburst' ? 0xffffff : trackDef.theme === 'magma' ? 0xfb923c : 0x818cf8;
-    const hemiGround = trackDef.theme === 'sunburst' ? 0x4ade80 : trackDef.theme === 'magma' ? 0x451a03 : 0x1e1b4b;
-    this.scene.add(new THREE.HemisphereLight(hemiSky, hemiGround, trackDef.theme === 'sunburst' ? 1.45 : 1.05));
+    // Bespoke per-biome lighting for all 8 tracks (vibrant daylight, moonlit, underwater, lava & cosmic!)
+    const lightCfg: Record<string, { hemiSky: number; hemiGround: number; hemiInt: number; sunColor: number; sunInt: number; exposure: number; bloom: number }> = {
+      sunburst:   { hemiSky: 0xe0f2fe, hemiGround: 0x4ade80, hemiInt: 1.35, sunColor: 0xfff8e7, sunInt: 2.35, exposure: 1.12, bloom: 0.24 },
+      farm:       { hemiSky: 0xfef3c7, hemiGround: 0x65a30d, hemiInt: 1.35, sunColor: 0xfff1c1, sunInt: 2.45, exposure: 1.12, bloom: 0.22 },
+      underwater: { hemiSky: 0x38bdf8, hemiGround: 0x0e7490, hemiInt: 1.35, sunColor: 0xa5f3fc, sunInt: 1.9,  exposure: 1.14, bloom: 0.30 },
+      snow:       { hemiSky: 0xf0f9ff, hemiGround: 0x94a3b8, hemiInt: 1.4,  sunColor: 0xffffff, sunInt: 2.15, exposure: 1.06, bloom: 0.20 },
+      haunted:    { hemiSky: 0xc084fc, hemiGround: 0x1e1b4b, hemiInt: 1.0,  sunColor: 0xe9d5ff, sunInt: 1.55, exposure: 1.16, bloom: 0.38 },
+      neon:       { hemiSky: 0x818cf8, hemiGround: 0x1e1b4b, hemiInt: 1.05, sunColor: 0x38bdf8, sunInt: 1.45, exposure: 1.16, bloom: 0.42 },
+      magma:      { hemiSky: 0xfb923c, hemiGround: 0x451a03, hemiInt: 1.15, sunColor: 0xffedd5, sunInt: 1.95, exposure: 1.14, bloom: 0.40 },
+      rainbow:    { hemiSky: 0xc4b5fd, hemiGround: 0x312e81, hemiInt: 1.2,  sunColor: 0xfde68a, sunInt: 1.75, exposure: 1.10, bloom: 0.36 },
+    };
+    const lc = lightCfg[trackDef.theme] ?? lightCfg.sunburst;
+    this.renderer.toneMappingExposure = lc.exposure;
+    this.scene.add(new THREE.HemisphereLight(lc.hemiSky, lc.hemiGround, lc.hemiInt));
 
-    const sun = new THREE.DirectionalLight(
-      trackDef.theme === 'sunburst' ? 0xffffff : trackDef.theme === 'magma' ? 0xffedd5 : 0xe0f2fe,
-      trackDef.theme === 'sunburst' ? 2.4 : 1.5
-    );
-    sun.position.set(160, 260, 120);
+    const sun = new THREE.DirectionalLight(lc.sunColor, lc.sunInt);
+    sun.position.copy(this.sunOffset);
     if (this.renderer.shadowMap.enabled) {
       sun.castShadow = true;
-      sun.shadow.mapSize.set(1024, 1024);
-      sun.shadow.camera.near = 40;
-      sun.shadow.camera.far = 750;
-      const d = 240;
+      sun.shadow.mapSize.set(2048, 2048);
+      sun.shadow.camera.near = 15;
+      sun.shadow.camera.far = 320;
+      const d = 72;
       sun.shadow.camera.left = -d;
       sun.shadow.camera.right = d;
       sun.shadow.camera.top = d;
       sun.shadow.camera.bottom = -d;
+      sun.shadow.bias = -0.0005;
+      sun.shadow.normalBias = 0.04;
     }
     this.scene.add(sun);
+    this.scene.add(sun.target);
+    this.sun = sun;
+
+    // Selective HDR Bloom PostFX (enabled on Medium/High, safe WebGL fallback on Low!)
+    this.postFx = new PostFXPipeline(this.renderer, this.scene, this.camera, {
+      enabled: s.graphicsQuality !== 'low',
+      bloomStrength: lc.bloom,
+      bloomRadius: 0.5,
+      bloomThreshold: 0.88,
+    });
 
     this.spline = new TrackSpline(trackDef);
     this.builtTrack = buildTrackScene(this.spline);
@@ -623,6 +646,7 @@ export class RaceEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.postFx?.setSize(w, h);
   };
 
   private loop = (now: number) => {
@@ -674,7 +698,16 @@ export class RaceEngine {
       }
 
       this.updateCamera(frameDt, localInput.lookBack);
-      this.renderer.render(this.scene, this.camera);
+      // Player-following crisp 2048px directional shadow frustum!
+      if (local && this.renderer.shadowMap.enabled) {
+        this.sun.target.position.copy(local.pos);
+        this.sun.position.copy(local.pos).add(this.sunOffset);
+      }
+      if (this.postFx) {
+        this.postFx.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
       this.emitHUD();
 
       this.rafId = requestAnimationFrame(this.loop);
@@ -1517,6 +1550,8 @@ export class RaceEngine {
     this.itemSystem.clear();
     this.builtTrack.dispose();
     this.particles.dispose();
+    this.postFx?.dispose();
+    this.postFx = null;
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

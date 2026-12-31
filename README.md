@@ -5,7 +5,7 @@
 ## Play Instantly
 
 - **Play Live Online (Cloudflare Edge):** [https://shellshock-gp.project-json.workers.dev](https://shellshock-gp.project-json.workers.dev)
-- **GitHub Release Download (`v2.0.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online multiplayer built in!
+- **GitHub Release Download (`v2.1.0`):** Download the single-file `ShellshockGP.html` from [Releases](https://github.com/tvvlrr-hue/MarioKartClone/releases/latest) or [`release/ShellshockGP.html`](release/ShellshockGP.html) — open it directly in any modern browser (Chrome, Edge, Firefox, Safari) with full online multiplayer and streaming studio audio built in!
 - **Windows Quick Launch:** Double-click [`PLAY.bat`](PLAY.bat).
 
 ---
@@ -32,14 +32,20 @@
   - Full stadium with mowed striped turf, translucent hex-glass dome & ceiling, recessed Blue/Orange goals, floodlight towers, boost orbs/pads, Jump/Double-Jump/Dodge-Flips, Rocket Boost & Aerial Flight, Ball Cam (`C` / `Tab`), Golden Goal Overtime, and smart AI.
 - **Online Multiplayer (Cloudflare Workers + Durable Objects):**
   - Powered by **Cloudflare Edge WebSockets** (`worker/index.js` — `RoomDirectoryDO` + `RaceRoomDO` with SQLite storage & WebSocket Hibernation) at `https://shellshock-gp.project-json.workers.dev`.
+  - **Server-Authoritative Standings (`v2.1.0`):** `RaceRoomDO` assigns monotonic server finish times, tracks host-reported AI finishes, persists racer progress to SQLite across hibernation (`racer_progress`), runs a 12-second grace alarm for remaining racers, and broadcasts **one canonical `race_results` table** so every player always sees identical ranks & times!
   - Works seamlessly across NATs/firewalls AND from the downloaded single-file `ShellshockGP.html`!
-  - Includes **Public Room Browser**, 4-character room codes, 1-click **Invite Links (`?join=CODE`)**, shared host-synced AI racers, Predator Blast & item replication, finish time sync, and **automatic host migration** if the host disconnects.
+  - Includes **Public Room Browser**, 4-character room codes, 1-click **Invite Links (`?join=CODE`)**, shared host-synced AI racers, Predator Blast & item replication, and **automatic host migration**.
 - **Leaderboards & Ghosts:**
   - Local leaderboards per track & CC class (`50cc / 100cc / 150cc / 200cc`), seeded Staff Ghosts, and Time Trial Ghost playback/recording.
-- **Procedural PBR Materials & Real-Time Reflections:**
-  - Metallic clearcoat car paint (`MeshPhysicalMaterial`) with crisp 3D racing stripes, `PMREMGenerator` environment reflections, multi-spoke rims + red brake calipers, tire treads, fabric micro-bump suits, and biome-specific road bump/roughness maps.
+- **AAA Visual Overhaul (`v2.1.0`):**
+  - Selective HDR **UnrealBloomPass** (`src/rendering/PostFX.ts`), bespoke lighting across all 8 tracks, and **2048×2048 player-following dynamic shadows**.
+  - Sculpted 3D wheel arches, diffusers, flared quad chrome exhausts, glowing LED DRL/tail-light bars, cockpit dashboards, full inverted-fork **Superbike Moto-X**, and 360° expressive chibi world leaders.
+  - **1024×1024 PBR biome road textures**, **1024×512 PMREM reflections**, 512×512 terrain grounding, celestial skies & drifting 3D clouds, truss gantries, painted starting grids, cheering grandstands with waving flags, and silky additive radial particles.
+- **Open-Source Studio Music & SFX (`v2.1.0`):**
+  - Real kart racing music (**16 MP3 tracks**, including Final Lap fast variants) & **21 SFX clips** from **SuperTuxKart** (`public/audio/CREDITS.md`), streamed with CORS from Cloudflare Edge (keeping standalone `ShellshockGP.html` under 1 MB!).
+  - Real looping engine (`playbackRate` pitch-mapped to speed/boost) & smooth drift tire skid audio, with automatic synth fallback if offline.
+
 - **Dev & Diagnostic Tools:** `F1` Dev Sandbox (with instant **Predator** launch button) · `F8` Bug-Snap + 5s Flight Recorder · `F9` / `` ` `` Live Diagnostic Log Console.
-- **Synthesized Music & SFX:** Zero-asset Web Audio engine with unique music for the Main Menu, all 8 tracks (with **Final Lap speed-up!**), Hyper Star theme, **Turbo Strike stadium anthem**, Victory fanfare, engine synth, and combat SFX.
 
 ---
 

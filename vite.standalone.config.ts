@@ -5,6 +5,7 @@ import path from 'node:path';
 
 export default defineConfig({
   base: './',
+  publicDir: false,
   plugins: [
     viteSingleFile({ removeViteModuleLoader: true }),
     {
